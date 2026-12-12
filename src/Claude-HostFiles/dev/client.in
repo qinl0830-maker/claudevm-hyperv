@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Claude Desktop local MCP, guest side. No TCP/IP or shell commands."""
+"""Claude Desktop local MCP, guest side. Only explicit catalog downloads use verified guest HTTPS."""
 import hashlib,hmac,json,os,secrets,socket,sys,tempfile,time,shutil
 from pathlib import Path
 KEY=bytes.fromhex("PAIR_KEY")
@@ -36,9 +36,166 @@ for item in tools[:5]:
     item["inputSchema"]["properties"]["workspace"]=dict(type="string",enum=["projects"],default="projects")
 tools.append(tool("project_task","Only for @PROJECTS@/工作台源码 (Claude虚拟机). status without build_id lists project. build compiles. test or run with build_id performs offline tests and WPF preview. Poll status with build_id for results. Modified code requires Windows review. Only on explicit request, deploy tested build or rollback to stable release at next launch. No shell.",["action"],action="string",build_id="string"))
 tools[-1]["inputSchema"]["properties"]["action"]["enum"]=["status","build","test","run","deploy","rollback"]
-tools.append(tool("project_command","Discover local project tools before asking the user for setup. First call action=projects. Use run for offline Windows Sandbox commands or @save name followed by a newline and script, @show name, @task name. Only filtered read-only project text is visible. No host shell, network or credentials. Poll status by job_id. Do not retry uncertain writes.",["action"],action="string",project="string",command="string",shell="string",cwd="string",timeout_sec="integer",job_id="string",stdout_offset="integer",stderr_offset="integer"))
+tools.append(tool("project_command","Discover local project tools before asking the user for setup. First call action=projects. Run @doctor and @tools keyword. Reuse existing tools or tasks. Use @ensure name for a missing tool: check local copies, then if already authorized use the verified guest catalog. Poll the returned job_id to confirm --version. Use the exact executable returned. On lost response use @recent. Never replay an uncertain operation. Only for locally approved projects with download_allowed=true use @fetch name from verified_guest. Check --version afterwards. No alternative download routes. Use run for offline Windows Sandbox commands or @save name followed by a newline and script, @show name, @task name. Only filtered read-only project text is visible. No host shell, sandbox network or credentials. Poll status by job_id. Do not retry uncertain writes.",["action"],action="string",project="string",command="string",shell="string",cwd="string",timeout_sec="integer",job_id="string",stdout_offset="integer",stderr_offset="integer"))
 tools[-1]["inputSchema"]["properties"]["action"]["enum"]=["projects","run","status","cancel"]
 tools[-1]["inputSchema"]["properties"]["shell"]["enum"]=["powershell","cmd"]
+_DOWNLOADS = {'fd': ('https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip', '7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6'), 'hyperfine': ('https://github.com/sharkdp/hyperfine/releases/download/v2.0.0/hyperfine-v2.0.0-x86_64-pc-windows-msvc.zip', '3dec51acee1060908e67948838d6bc0a7aacde0774acebfa4afb220dcf0bc078'), 'oxipng': ('https://github.com/oxipng/oxipng/releases/download/v10.2.1/oxipng-10.2.1-x86_64-pc-windows-msvc.zip', '7e940f83ee46874b73f53031f96a15834cb70b220af27391fb06fe7b4dd798e1'), 'dust': ('https://github.com/bootandy/dust/releases/download/v1.2.8/dust-v1.2.8-x86_64-pc-windows-msvc.zip', 'adfbdab0765c72e5e3a8c43ae9e92f4076cdb30c6364b68817301fb85fe44ecd'), 'jpegoptim': ('https://github.com/tjko/jpegoptim/releases/download/v1.5.6/jpegoptim-1.5.6-x64-windows.zip', 'db2d8caee88f2665b772c4591cba223b8b729500b88266dc06d4bf79d28fe11a'), 'jq': ('https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-windows-amd64.exe', 'a6fc67fedaf9128a3309a1e2ebb8b986aeccf70122ee46d2cb4849e423f0c627')}
+def _locked_download(call,name,project):
+    import base64, http.client, ipaddress, re, ssl, subprocess
+    from urllib.parse import urlsplit
+    primary,expected = _DOWNLOADS[name]
+    local_ip, gw, nic = "172.29.252.2", "172.29.252.1", "cvmws0"
+    stop = time.monotonic()+75
+    stage = "工作机身份"
+
+    def need(value):
+        if not value:
+            raise ValueError("refused")
+
+    def host(op, value):
+        reply = call("project_command", dict(action="pkg_"+op,project=project,command=value))
+        need(reply["ok"])
+        return reply["result"]
+
+    def inspect(*args):
+        return subprocess.check_output(args,env={"PATH":"/usr/sbin:/usr/bin","LC_ALL":"C"},
+                   stderr=subprocess.DEVNULL,stdin=subprocess.DEVNULL,timeout=5,text=True).strip()
+
+    def guard():
+        nonlocal stage
+        stage = "工作机接口和路由"
+        need(time.monotonic()<stop and sys.platform=="linux" and os.getuid()!=0)
+        need({p.name for p in Path("/sys/class/net").iterdir()}=={"lo",nic})
+        need(Path("/proc/sys/net/ipv6/conf/all/disable_ipv6").read_text().strip()=="1")
+        routes = json.loads(inspect("/usr/sbin/ip","-j","-4","route","show","default"))
+        need(len(routes)==1 and routes[0].get("dev")==nic and routes[0].get("gateway")==gw)
+        stage = "工作机 DNS"
+        dns = inspect("/usr/bin/resolvectl","dns").splitlines()
+        entries = [line.split(":",1) for line in dns if ":" in line and line.split(":",1)[1].strip()]
+        need(len(entries)==1 and "("+nic+")" in entries[0][0] and entries[0][1].strip()==gw)
+
+    def read(url,limit,phase):
+        nonlocal stage
+        guard()
+        u = urlsplit(url)
+        need(u.scheme=="https" and u.netloc in ("api.ipify.org","checkip.amazonaws.com",
+                     "github.com","release-assets.githubusercontent.com") and not u.fragment)
+        stage = phase+"域名解析"
+        for attempt in range(3):
+            guard()
+            stage=phase+"域名解析"
+            try:
+                text = subprocess.check_output(
+                    ["/usr/bin/resolvectl","-4","-i",nic,"-p","dns","query",u.hostname],
+                    env={"PATH":"/usr/sbin:/usr/bin","LC_ALL":"C"},
+                    stderr=subprocess.PIPE,stdin=subprocess.DEVNULL,timeout=8,text=True).strip()
+                break
+            except (subprocess.TimeoutExpired,subprocess.CalledProcessError) as error:
+                message=(error.stderr or "")
+                if isinstance(message,bytes):message=message.decode("ascii","ignore")
+                temporary=isinstance(error,subprocess.TimeoutExpired) or any(
+                    phrase in message.casefold() for phrase in
+                    ("timed out","timeout","temporary failure","servfail","try again","no appropriate name servers","all attempts to contact name servers"))
+                stage=phase+("域名解析超时或暂时不可用" if temporary else "域名解析命令失败")
+                if not temporary or attempt==2 or stop-time.monotonic()<12:raise
+                time.sleep(1+attempt)
+        stage=phase+"解析地址检查"
+        candidates = re.findall(r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])",text)
+        need(candidates and all(ipaddress.IPv4Address(a).is_global and
+                                not ipaddress.IPv4Address(a).is_multicast for a in candidates))
+        address = candidates[0]
+        guard()
+        stage = phase+"连接"
+        # Open only a numeric IPv4 address on the existing work interface. No environment proxy or system fallback.
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.load_verify_locations("/etc/ssl/certs/ca-certificates.crt")
+        with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as raw:
+            raw.settimeout(10)
+            raw.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,nic.encode()+b"\x00")
+            raw.bind((local_ip,0))
+            raw.connect((address,443))
+            need(raw.getsockname()[0]==local_ip and raw.getpeername()[0]==address)
+            with ctx.wrap_socket(raw,server_hostname=u.hostname) as tls:
+                stage = phase+"响应"
+                path = (u.path or "/") + (("?"+u.query) if u.query else "")
+                need(all(32 < ord(c) < 127 for c in path))
+                tls.sendall(("GET "+path+" HTTP/1.1\r\nHost: "+u.hostname+
+                    "\r\nUser-Agent: ClaudeVM-ToolCheck/1\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").encode("ascii"))
+                with http.client.HTTPResponse(tls) as response:
+                    response.begin()
+                    if response.status in (301,302,303,307,308) and url==primary:
+                        redirect=response.getheader("Location","")
+                        need(redirect.startswith("https://release-assets.githubusercontent.com/github-production-release-asset/"))
+                        return redirect
+                    need(response.status==200 and response.getheader("Content-Encoding","identity")=="identity")
+                    need(response.length is None or response.length<=limit)
+                    result=response.read(limit+1)
+                    need(0<len(result)<=limit and time.monotonic()<stop)
+                    return result
+
+    def verify(ticket,step):
+        nonlocal stage
+        first=read("https://api.ipify.org/",64,"出口一").decode("ascii").strip()
+        second=read("https://checkip.amazonaws.com/",64,"出口二").decode("ascii").strip()
+        stage = "静态出口一致性和运行监控"
+        need(first==second and ipaddress.IPv4Address(first).is_global)
+        proof=sign((name+"-v1/"+ticket+"/"+first).encode("ascii"))
+        need(host("check",ticket+" "+proof)["checked"]==step)
+
+    try:
+        stage="Windows 监控、沙箱和项目授权"
+        result=host("begin",name)
+        if result.get("reused"):
+            return dict(ok=True,result=result)
+        need(result.get("package_sha256")==expected)
+        ticket=result["ticket"]
+        verify(ticket,1)
+        binary=read(primary,2097152,"GitHub ")
+        if isinstance(binary,str):
+            binary=read(binary,2097152,"官方发布文件")
+        stage="官方文件摘要"
+        need(isinstance(binary,bytes) and binary.startswith(b"MZ" if name=="jq" else b"PK") and hashlib.sha256(binary).hexdigest()==expected)
+        verify(ticket,2)
+        guard()
+        stage="Windows 文件校验和安装"
+        final=host("commit",ticket+" "+base64.b64encode(binary).decode("ascii"))
+        return dict(ok=True,result=final)
+    except Exception:
+        return dict(ok=False,error=stage+"未通过，已停止。没有切换至宿主机下载，请先检查工具状态。")
+
+
+_local_request = request
+def request(name,args,probe=False):
+    if name=="project_command":
+        if str(args.get("action","")).startswith("pkg_"):
+            return dict(ok=False,error="内部校验入口不可直接调用。")
+        parts=str(args.get("command","")).strip().lower().split()
+        if parts and parts[0]=="@ensure":
+            project=args.get("project")
+            if (probe or args.get("action")!="run" or len(parts)!=2
+                    or not isinstance(project,str) or not project):
+                return dict(ok=False,error="请指定一个项目和一个工具名。")
+            plan=_local_request(name,dict(action="run",project=project,command=args["command"]))
+            tool=plan.get("result",{}).get("needs_guest")
+            if not plan.get("ok") or not tool:
+                return plan
+            if tool!=parts[1].removesuffix(".exe") or tool not in _DOWNLOADS:
+                return dict(ok=False,error="工具清单不一致。未启动下载。")
+            fetched=_locked_download(_local_request,tool,project)
+            if not fetched.get("ok"):
+                return fetched
+            check=_local_request(name,dict(action="run",project=project,command="@verify "+tool))
+            if check.get("ok"):
+                check["result"]["downloaded"]=bool(fetched["result"].get("installed"))
+            return check
+        if parts and parts[0]=="@fetch":
+            if len(parts)!=2 or parts[1] not in _DOWNLOADS:
+                return dict(ok=False,error="仅支持工作机工具清单中的名称。先使用 @tools 查询。")
+            if probe or args.get("action")!="run" or not isinstance(args.get("project"),str) or not args["project"]:
+                return dict(ok=False,error="请指定已授权的项目。")
+            return _locked_download(_local_request,parts[1],args["project"])
+    return _local_request(name,args,probe)
+
 def handle(q,call=request):
     m=q.get("method");p=q.get("params",{})
     if "id" not in q:return
@@ -46,7 +203,7 @@ def handle(q,call=request):
     if m=="initialize":
         version=p.get("protocolVersion")
         if version not in ("2024-11-05","2025-03-26","2025-06-18","2025-11-25"):version="2025-11-25"
-        answer["result"]=dict(protocolVersion=version,capabilities={"tools":{}},serverInfo=dict(name="windows-files",version="3.0"))
+        answer["result"]=dict(protocolVersion=version,capabilities={"tools":{}},serverInfo=dict(name="windows-files",version="3.1"))
         answer["result"]["instructions"]="For project tasks discover capabilities via project_command(action='projects') first. Use existing tools or create reusable sandbox tasks. Never ask for credentials, change network policy or retry a write with unknown outcome."
     elif m=="tools/list":answer["result"]={"tools":tools}
     elif m=="ping":answer["result"]={}
@@ -88,6 +245,8 @@ def install(home):
     if servers.get("windows-files")==entry and dest.is_file() and dest.read_bytes()==Path(__file__).read_bytes():
         print("windows-files 已登记，配置保持不变。")
         return
+    if dest.exists():
+        raise ValueError("Existing bridge differs. Keep it and check pairing manually.")
     servers["windows-files"]=entry
     cfg.parent.mkdir(parents=True,exist_ok=True)
     dest.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
