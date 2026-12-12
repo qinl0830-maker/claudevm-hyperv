@@ -1,0 +1,34 @@
+#cloud-config
+hostname: cvm-work
+manage_etc_hosts: true
+disable_root: true
+ssh_pwauth: false
+ssh_quiet_keygen: true
+ssh:
+  emit_keys_to_console: false
+users:
+  - name: claude
+    lock_passwd: true
+    shell: /bin/bash
+    groups: [audio, video, plugdev]
+package_update: false
+package_upgrade: false
+growpart:
+  mode: auto
+  devices: ['/']
+resize_rootfs: true
+bootcmd:
+  - |
+    set -eu
+    printf 'ws-cloud-init\n' >/run/cvm-ws-boot-stages
+    printf 'CVMBOOT stage=ws-cloud-init\n' >/dev/ttyS0
+    test ! -f /var/lib/cvm-ws-registered || exit 0
+    trap 'printf "CVMBOOT stage=FAILED-ws-media-line-1-rc-1\n" >/dev/ttyS0' EXIT
+    mkdir -p /mnt/cvmws /opt/cvm
+    mountpoint -q /mnt/cvmws || mount -o ro /dev/disk/by-label/CIDATA /mnt/cvmws
+    install -m 0755 /mnt/cvmws/bootstrap.sh /opt/cvm/bootstrap.sh
+    install -m 0644 /mnt/cvmws/cvm-ws-bootstrap.service /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable cvm-ws-bootstrap.service
+    systemctl start --no-block cvm-ws-bootstrap.service
+    trap - EXIT

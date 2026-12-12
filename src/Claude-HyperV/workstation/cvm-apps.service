@@ -1,0 +1,11 @@
+[Unit]
+Description=Install the Ubuntu Cinnamon desktop and verified workstation applications
+After=network-online.target cloud-final.service
+Wants=network-online.target
+ConditionPathExists=!/var/lib/cvm-apps-ready
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/cvm/install-apps.sh
+TimeoutStartSec=85min
+[Install]
+WantedBy=cloud-init.target

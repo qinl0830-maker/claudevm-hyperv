@@ -1,0 +1,9 @@
+[Unit]
+Description=Register the workstation serial agent and desktop installer
+After=local-fs.target
+ConditionPathExists=!/var/lib/cvm-ws-registered
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/cvm/bootstrap.sh
+[Install]
+WantedBy=multi-user.target

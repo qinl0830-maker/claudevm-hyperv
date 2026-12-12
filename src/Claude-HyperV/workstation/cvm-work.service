@@ -1,0 +1,9 @@
+[Unit]
+Description=Workstation local serial control
+After=local-fs.target
+[Service]
+ExecStart=/usr/bin/python3 -B /opt/cvm/work.py
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

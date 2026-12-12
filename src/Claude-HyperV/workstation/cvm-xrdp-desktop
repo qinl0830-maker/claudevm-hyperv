@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+export DESKTOP_SESSION=cinnamon2d XDG_SESSION_DESKTOP=cinnamon2d XDG_CURRENT_DESKTOP=X-Cinnamon
+export XDG_SESSION_TYPE=x11 CLUTTER_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1
+export XDG_DATA_DIRS="/usr/local/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+export XDG_CONFIG_DIRS="/etc/xdg${XDG_CONFIG_DIRS:+:$XDG_CONFIG_DIRS}"
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    bus="/run/user/$(id -u)/bus"
+    if [ -S "$bus" ]; then
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+    else
+        exec /usr/bin/dbus-run-session -- /usr/bin/cinnamon-session-cinnamon2d
+    fi
+fi
+exec /usr/bin/cinnamon-session-cinnamon2d
