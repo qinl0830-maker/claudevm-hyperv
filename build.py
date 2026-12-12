@@ -95,8 +95,8 @@ def package(stage, output):
             out.write(sha(file).upper() + "\t" + name + "\n")
     csc = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     exe = output / "ClaudeVM-Setup.exe"
-    refs = ["System.ServiceProcess", "System.IO.Compression", "System.Windows.Forms",
-            "System.Drawing", "Microsoft.CSharp"]
+    refs = ["System.Security", "System.ServiceProcess", "System.IO.Compression", "System.Windows.Forms",
+            "System.Drawing", "Microsoft.CSharp", "System.Web.Extensions"]
     subprocess.run([csc, "/nologo", "/platform:x64", "/optimize+", "/target:winexe",
                     "/codepage:65001", *["/reference:" + name + ".dll" for name in refs],
                     "/win32icon:" + str(app / "ClaudeVM.ico"),

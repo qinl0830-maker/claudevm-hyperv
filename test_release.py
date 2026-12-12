@@ -98,7 +98,7 @@ class Distribution(unittest.TestCase):
             code = (SRC / name).read_text("utf-8-sig")
             if name.endswith(".py") or name.endswith("client.in"):
                 compile(code, name, "exec")
-            self.assertIsNone(re.search(r'(?i)[A-Z]:[\\/]Users[\\/]|bytes\.fromhex\("[0-9a-f]{64}"\)', code), name)
+            self.assertFalse(bool(re.search(r'(?i)[A-Z]:[\\/]Users[\\/]|bytes\.fromhex\("[0-9a-f]{64}"\)', code)), name)
         self.assertIn(build.RELAY.upper(), (HV / "host/GuidedRelay.ps1").read_text("utf-8-sig"))
 
     def test_project_scope(self):

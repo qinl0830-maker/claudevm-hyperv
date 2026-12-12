@@ -40,7 +40,15 @@ for case in [{"path": "../configure.py"}, {"path": path, "workspace": "other"}]:
         continue
     raise AssertionError("unexpected workspace access")
 assert workbench.task(action="status")["changed"] == []
-assert not (root / "首次接入/windows_files.py").read_bytes().count(b"PAIR_KEY")
+from dev import review
+assert Path(review.__file__).resolve() == bridge / "dev/review.py"
+assert workbench.sha(review.DIALOG).upper() == review.EXPECTED
+print("Workbench review dialog and installed digest verified")
+import runpy
+bundle=runpy.run_path(str(root/"首次接入/connect.py"))["unpack"]()
+assert set(bundle)=={"windows_files.py","paste_guest.py","ctrl_v.py","claude_window.py"}
+assert (bridge/"pair.bin").read_bytes().hex().encode() in bundle["windows_files.py"]
+assert b"@fetch" in bundle["windows_files.py"] and b"PAIR_KEY" not in bundle["windows_files.py"]
 profile = route.create(dict(mode="vpn", address="1.1.1.1", port=1080,
                             expected="8.8.8.8", username="test", password="test", vpnGuid=str(uuid4())))
 assert route.guest_nodes(profile)[1]["server"] == "1.1.1.1"
@@ -54,6 +62,22 @@ from tempfile import TemporaryDirectory
 
 with TemporaryDirectory(dir=root.parent / "temp") as tmp:
     temp = Path(tmp)
+    # On Windows another reader can temporarily block an atomic state replacement.
+    state = temp / "state"
+    state.mkdir()
+    ps._save_state(state, {"step": 1})
+    replace = Path.replace
+    attempts = []
+    def replace_once_busy(src, target):
+        attempts.append(src)
+        if len(attempts) == 1:
+            raise PermissionError("busy")
+        return replace(src, target)
+
+    with patch.object(Path, "replace", replace_once_busy):
+        ps._save_state(state, {"step": 2})
+    assert len(attempts) == 2 and ps._load_state(state) == {"step": 2}
+    assert not (state / "state.tmp").exists()
     folder = files.PROJECTS / name
     (folder / ".env").write_text("private")
     (folder / "unused.bin").write_bytes(b"sample")
@@ -64,7 +88,7 @@ with TemporaryDirectory(dir=root.parent / "temp") as tmp:
     assert all(config.findtext(k) == "Disable" for k in ("Networking", "ClipboardRedirection", "AudioInput", "VideoInput"))
     mappings = {n.findtext("HostFolder"):n.findtext("ReadOnly") for n in config.findall("MappedFolders/MappedFolder")}
     assert mappings == {"project":"true", "tools":"true", "work":"false", "out":"false", "in":"true"}
-    with patch.object(ps, "_find_wsb", return_value=None), patch.object(ps.subprocess, "run", side_effect=AssertionError):
+    with patch.object(ps, "_backend", return_value=None), patch.object(ps.subprocess, "run", side_effect=AssertionError):
         def task(command):
             return op("project_command", action="run", project=name, command=command)
         assert not task("@tools")["sandbox_available"]
