@@ -9,7 +9,7 @@ LIVE=APP/'ClaudeVM.exe'
 ENTRY=BASE.parent/'Claude 一键启动.exe'
 WIN=Path(os.environ['SystemRoot'])
 FX=WIN/'Microsoft.NET/Framework64/v4.0.30319'
-NAMES='Desktop.cs Bridge.cs SessionWindow.cs Files.cs UserGuide.cs Desktop.xaml'.split()
+NAMES='Desktop.cs Bridge.cs SessionWindow.cs WatchHistory.cs Files.cs UserGuide.cs Desktop.xaml'.split()
 gate=threading.Lock()
 active={}
 def sha(p):return f.digest(f.policy.local(p).read_bytes())
