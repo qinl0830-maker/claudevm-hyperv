@@ -1,0 +1,14 @@
+[Unit]
+Description=Isolated gateway serial control
+Before=network-pre.target
+After=local-fs.target systemd-sysctl.service
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -B /opt/cvm/control.py
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

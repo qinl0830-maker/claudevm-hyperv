@@ -1,0 +1,9 @@
+[Unit]
+Description=Isolated gateway tunnel
+[Service]
+Type=exec
+Restart=no
+ExecStart=/opt/cvm/mihomo -d /run/cvm -f /run/cvm/config.json
+UMask=0077
+StandardOutput=null
+StandardError=null

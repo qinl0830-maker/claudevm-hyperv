@@ -1,0 +1,8 @@
+[Unit]
+Description=Isolated gateway DNS forwarder
+[Service]
+Type=notify
+TimeoutStartSec=12s
+ExecStart=/usr/sbin/unbound -d -p -c /etc/unbound/cvm-gateway.conf
+StandardOutput=null
+StandardError=null

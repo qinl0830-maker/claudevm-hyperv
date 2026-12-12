@@ -1,0 +1,12 @@
+[Unit]
+Description=Maintain workstation forwarding while the verified uplink is available
+Requisite=cvm-proxy.service
+PartOf=cvm-proxy.service
+After=cvm-proxy.service
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -B /opt/cvm/link_guard.py
+ExecStopPost=-/usr/sbin/nft flush set inet cvm ws_forward
+TimeoutStartSec=12s
+TimeoutStopSec=4s
+Restart=no
