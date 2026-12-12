@@ -31,6 +31,11 @@ def setup():
         src=(Q/n if (Q/n).exists() else A/n)
         for folder in [F/'dev/baseline',P/'工作台源码']:shutil.copyfile(src,folder/n)
     run([w.FX/'csc.exe','/nologo','/codepage:65001','/platform:x64','/target:library','/out:'+str(A/'Files.dll'),A/'Files.cs'])
+    review=F/'dev/review.py'
+    w.compile_exe(review.parent,'Review.exe',['/reference:System.Drawing.dll','Review.cs'])
+    digest=sha(review.with_name('Review.exe'))
+    assert text(review).count('@REVIEW_SHA256@')==1
+    save(review,text(review).replace('@REVIEW_SHA256@',digest))
     job=F/'dev/jobs'/w.build()['build_id']
     for p in [A/'ClaudeVM.exe',Q/'ClaudeVM.exe',F/'original/ClaudeVM.exe',F/'dev/baseline/ClaudeVM.exe']:shutil.copyfile(job/'ClaudeVM.exe',p)
     launch=text(Q/'Launcher.in').replace('OLD_HASH',sha(A/'ClaudeVM.exe')).replace('NEW_HASH',sha(A/'ClaudeVM.exe'))
@@ -44,15 +49,33 @@ def setup():
     # Pairing material is created on this machine, after all integrity checks.
     with (F/'pair.bin').open('xb') as key:key.write(secrets.token_bytes(32))
     first=root/'首次接入'
-    guest=first/'windows_files.py'
-    save(guest,text(F/'dev/client.in').replace('PAIR_KEY',(F/'pair.bin').read_bytes().hex()))
-    save(first/'01_connect.py',text(F/'connect_claude.py').replace('@CLIENT@',sha(guest).lower()).replace('请在 Windows 启动项目读写服务。','请继续启用粘贴和独立窗口。'))
-    for src,name in [(C/'paste_guest.py','02_paste.py'),(C/'ctrl_v.py','03_ctrl_v.py'),(V/'claude_window.py','04_window.py')]:shutil.copyfile(src,first/name)
-    for p in first.glob('*.py'):compile(text(p),str(p),'exec')
+    import json,zlib,base64
+    tools=F/'project-shell/tools'
+    tools.mkdir(parents=True)
+    for name in ('permissions','离线工具库'):
+        (tools.parent/name).mkdir()
+    for dll in ("vcruntime140.dll","vcruntime140_1.dll"):
+        origin=py.with_name(dll)
+        if not origin.is_file():raise ValueError("Missing embeddable runtime "+dll)
+        shutil.copyfile(origin,tools/dll)
+        if sha(tools/dll)!=sha(origin):raise ValueError("Runtime integrity")
+    parts={"windows_files.py":text(F/'dev/client.in').replace("PAIR_KEY",(F/'pair.bin').read_bytes().hex())}
+    for src in (C/'paste_guest.py',C/'ctrl_v.py',V/'claude_window.py'):
+        parts[src.name]=text(src)
+    for name,body in parts.items():compile(body,name,'exec')
+    bundle=base64.b64encode(zlib.compress(json.dumps(parts,ensure_ascii=False).encode(),9)).decode()
+    guest=first/'connect.py'
+    save(guest,text(F/'first_run.py').replace('LOCAL_BUNDLE',bundle))
+    compile(text(guest),str(guest),'exec')
+    save(first/'请勿外传.txt','connect.py 仅供当前工作机首次配对使用，内含本机配对材料。请勿公开或转交。')
     for p in [A/'Worker.ps1',A/'ViewWorker.ps1',H/'host/Common.ps1',Q/'Bridge.cs',V/'Desktop.cs']:
         assert '@ROOT@' not in text(p) and '@PYTHON@' not in text(p)
     assert sha(V/'ClaudeView.exe') in text(A/'ViewWorker.ps1')
     assert sha(F/'relay.py') in text(Q/'Bridge.cs')
     assert w.task(action='status')['changed']==[]
+    entries=(A/'ClaudeVM.exe',V/'ClaudeView.exe',A/'Worker.ps1',A/'ViewWorker.ps1',
+             H/'host/SetupLauncher.ps1',py.with_name('pythonw.exe'),F/'grants.py',
+             F/'choose_project.ps1',F/'host.py',guest)
+    save(F/'original/entry-check.txt',''.join(sha(x)+'\t'+str(x.relative_to(root))+'\n' for x in entries))
     print('LOCAL_SETUP_OK')
 if __name__=='__main__':setup()
