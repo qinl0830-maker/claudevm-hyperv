@@ -1,0 +1,105 @@
+"""Exercise a disposable --compile-only folder. Never use an installed instance."""
+import os
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+root = Path(sys.argv[1]).resolve()
+hv = root / "Claude-HyperV"
+bridge = root / "Claude-HostFiles"
+if (hv / "state/WS.id").exists() or not (root.parent / "temp").is_dir() or root.name != "stage":
+    raise SystemExit("Only a fresh build.py --compile-only stage is accepted")
+sys.path[:0] = [str(bridge), str(hv / "host")]
+import files
+import simple_route as route
+import workbench
+
+if files.PROJECTS != root / "Projects":
+    raise SystemExit("Project path mismatch")
+name = "测试-" + uuid4().hex[:8]
+path = name + "/示例.txt"
+
+
+def op(tool, **args):
+    return files.perform(root, tool, args)
+
+
+op("create_directory", path=name)
+op("write_file", path=path, text="初稿", expected="new")
+first = op("read_file", path=path)
+assert first["text"] == "初稿"
+assert any(match["path"] == path for match in op("search_files", query="示例.txt")["matches"])
+result = op("edit_file", path=path, old="初稿", new="终稿", expected=first["sha256"])
+assert op("read_file", path=path)["text"] == "终稿"
+op("restore_file", backup=result["backup"])
+assert op("read_file", path=path) == first
+for case in [{"path": "../configure.py"}, {"path": path, "workspace": "other"}]:
+    try:
+        op("read_file", **case)
+    except ValueError:
+        continue
+    raise AssertionError("unexpected workspace access")
+assert workbench.task(action="status")["changed"] == []
+assert not (root / "首次接入/windows_files.py").read_bytes().count(b"PAIR_KEY")
+profile = route.create(dict(mode="vpn", address="1.1.1.1", port=1080,
+                            expected="8.8.8.8", username="test", password="test", vpnGuid=str(uuid4())))
+assert route.guest_nodes(profile)[1]["server"] == "1.1.1.1"
+assert route.relay_config(profile, "Test")["rules"][-1] == "MATCH,REJECT"
+print("Windows file, backup, path, DPAPI and offline relay checks passed")
+# Exercise directory isolation and command selection without booting a sandbox.
+import project_shell as ps
+import xml.etree.ElementTree as ET
+from unittest.mock import patch
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory(dir=root.parent / "temp") as tmp:
+    temp = Path(tmp)
+    folder = files.PROJECTS / name
+    (folder / ".env").write_text("private")
+    (folder / "unused.bin").write_bytes(b"sample")
+    summary = ps._snapshot(folder, temp / "snapshot")
+    assert summary["files"] == 1 and summary["skipped"] == 2
+    assert list((temp / "snapshot").iterdir()) == [temp / "snapshot" / "示例.txt"]
+    config = ET.fromstring(ps._sandbox_config("project", "in", "out", "tools", "work", True, 2048))
+    assert all(config.findtext(k) == "Disable" for k in ("Networking", "ClipboardRedirection", "AudioInput", "VideoInput"))
+    mappings = {n.findtext("HostFolder"):n.findtext("ReadOnly") for n in config.findall("MappedFolders/MappedFolder")}
+    assert mappings == {"project":"true", "tools":"true", "work":"false", "out":"false", "in":"true"}
+    with patch.object(ps, "_find_wsb", return_value=None), patch.object(ps.subprocess, "run", side_effect=AssertionError):
+        def task(command):
+            return op("project_command", action="run", project=name, command=command)
+        assert not task("@tools")["sandbox_available"]
+        assert not task("@save count\nGet-ChildItem | Measure-Object")["executed"]
+        assert task("@show count")["script"].startswith("Get-ChildItem")
+        assert task("@help")["projects"][name]["tasks"] == ["count"]
+        for bad in ("@task count", "@save count\nGet-Date", "@save ../bad\nwhoami",
+                    "@task count\nGet-Date", "@save bad\n@remote", "@remote restart"):
+            try:
+                task(bad)
+            except ValueError:
+                continue
+            raise AssertionError(bad)
+    # Replace the OS launcher only. Exercise actual input preparation, job tracking and cleanup.
+    import time
+    from types import SimpleNamespace
+    calls = []
+    def simulate(args, timeout):
+        calls.append(args[0])
+        if args[0] == "start":
+            return SimpleNamespace(returncode=0,stdout=b'{"Id":"test"}')
+        if args[0] == "exec":
+            job = ps.JOBS_DIR / ps._active["job_id"]
+            assert (job / "in/payload.ps1").read_text("utf-8-sig").strip().endswith("Get-ChildItem | Measure-Object")
+            assert not (job / "project/.env").exists()
+            (job / "out/exitcode.txt").write_text("0")
+            (job / "out/done.flag").write_text("done")
+        return SimpleNamespace(returncode=0,stdout=b"{}")
+    with patch.object(ps,"_find_wsb",return_value=True), patch.object(ps,"_run_wsb",side_effect=simulate):
+        start = task("@task count")
+        for _ in range(300):
+            if not ps._active:
+                break
+            time.sleep(0.05)
+        done = op("project_command",action="status",job_id=start["job_id"])
+        assert done["state"]=="completed" and calls==["start","exec","stop"], done
+        assert not (ps.JOBS_DIR / start["job_id"] / "project").exists()
+    print("Offline task discovery, restrictions, simulated execution and cleanup passed")
