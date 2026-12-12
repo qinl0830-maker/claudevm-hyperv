@@ -1,0 +1,38 @@
+name: Source checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - run: python -m pip install PyYAML cryptography psutil lxml Pillow
+      - run: python -B -m unittest discover -v
+      - run: python -B src/Claude-HostFiles/view/test_view.py
+      - name: Offline network checks on PowerShell 7
+        shell: pwsh
+        run: |
+          .\test_guard.ps1
+          .\test_watch_loop.ps1
+          .\test_guard_wire.ps1
+      - name: Offline network checks on Windows PowerShell
+        shell: powershell
+        run: |
+          .\test_guard.ps1
+          .\test_watch_loop.ps1
+          .\test_guard_wire.ps1
+      - name: Parse PowerShell scripts without running them
+        shell: pwsh
+        run: |
+          Get-ChildItem src -Recurse -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { throw $errors[0].Message }
+          }
