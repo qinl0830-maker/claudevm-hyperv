@@ -1,0 +1,61 @@
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+class Launcher {
+ const string root=@"@ROOT@\Claude-HyperV\app";
+ const string stage=@"@ROOT@\Claude-HostFiles\quick";
+ const string old="OLD_HASH",current="NEW_HASH";
+ [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr handle,int command);
+ [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr handle);
+ [DllImport("user32.dll")]static extern bool IsIconic(IntPtr handle);
+ static string Digest(string path){using(var h=SHA256.Create())using(var s=File.OpenRead(path))return BitConverter.ToString(h.ComputeHash(s)).Replace("-","");}
+ static void Install(string target,string source,string original,string updated){
+  string found=Digest(target);
+  if(found==updated)return;
+  if(found!=original||Digest(source)!=updated)throw new IOException("版本不匹配");
+  string next=target+"."+Guid.NewGuid().ToString("N")+".new";
+  File.Copy(source,next);
+  try{
+   if(Digest(next)!=updated||Digest(target)!=found)throw new IOException();
+   File.Replace(next,target,target+"."+Guid.NewGuid().ToString("N")+".bak");
+  }finally{if(File.Exists(next))File.Delete(next);}
+ }
+ static int Main(string[] args){
+  try{
+   bool owned;
+   using(var gate=new Mutex(true,@"Local\ClaudeVMQuickLaunch",out owned)){
+    if(!owned)return 0;
+    string target=root+@"\ClaudeVM.exe";
+    if(args.Length==1&&args[0]=="--verify"){
+     string test=stage+@"\verification.tmp";
+     File.Copy(stage+@"\..\original\ClaudeVM.exe",test,true);
+     Install(test,stage+@"\ClaudeVM.exe",old,current);
+     Install(test,stage+@"\ClaudeVM.exe",old,current);
+     return Digest(test)==current?0:1;
+    }
+    bool restore=args.Length==1&&args[0]=="--restore";
+    var running=Process.GetProcessesByName("ClaudeVM");
+    if(running.Length!=0){
+     if(restore||Digest(target)!=current){MessageBox.Show("请先保存工作，关闭工作机桌面窗口和虚拟机工作台，再重新打开此入口。无需关机或注销账号。","Claude 一键启动");return 0;}
+     foreach(var p in running)if(p.MainWindowHandle!=IntPtr.Zero&&p.MainWindowTitle.Contains("工作机桌面")){
+      if(IsIconic(p.MainWindowHandle))ShowWindowAsync(p.MainWindowHandle,9);
+      SetForegroundWindow(p.MainWindowHandle);return 0;}
+     foreach(var p in running)if(p.MainWindowHandle!=IntPtr.Zero){
+      EventWaitHandle reopen;
+      if(EventWaitHandle.TryOpenExisting(@"Local\ClaudeVMQuickReopen-"+p.Id,out reopen)){using(reopen){reopen.Set();}return 0;}
+      ShowWindowAsync(p.MainWindowHandle,9);SetForegroundWindow(p.MainWindowHandle);return 0;}
+     return 0;
+    }
+    if(restore){Install(target,stage+@"\..\original\ClaudeVM.exe",current,old);MessageBox.Show("已恢复原工作台。","Claude");return 0;}
+    Install(target,stage+@"\ClaudeVM.exe",old,current);
+    var app=Process.Start(new ProcessStartInfo(target,"--quick"){UseShellExecute=false,WorkingDirectory=root});
+    try{app.WaitForInputIdle(6000);}catch(InvalidOperationException){}
+    return 0;
+   }
+  }catch(Exception e){if(args.Length==0||args[0]!="--verify")MessageBox.Show("启动未完成。请使用原工作台，检查版本与文件权限。\n"+e.Message,"Claude 一键启动");return 1;}
+ }
+}
