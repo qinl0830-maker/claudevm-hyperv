@@ -1,0 +1,64 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Claude VM · 虚拟机工作台" Width="940" Height="800" MinWidth="740" MinHeight="530" WindowStartupLocation="CenterScreen" Background="#FAF9F5" Foreground="#1A1915" FontFamily="Microsoft YaHei UI" FontSize="14" UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="Button"><Setter Property="Cursor" Value="Hand"/><Setter Property="Background" Value="#F6F5F1"/><Setter Property="Foreground" Value="#302E29"/><Setter Property="BorderBrush" Value="#E5E2DC"/><Setter Property="Padding" Value="16,8"/><Setter Property="Margin" Value="0,0,8,0"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="Shell" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="8"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="Background" Value="#EDEAE4"/></Trigger><MultiTrigger><MultiTrigger.Conditions><Condition Property="Tag" Value="accent"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions><Setter TargetName="Shell" Property="Background" Value="#C96442"/></MultiTrigger><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Shell" Property="Opacity" Value="0.50"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
+  <Style x:Key="Card" TargetType="Border"><Setter Property="Background" Value="White"/><Setter Property="BorderBrush" Value="#E5E2DC"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="22,17"/><Setter Property="CornerRadius" Value="16"/><Setter Property="Margin" Value="0,0,0,12"/></Style>
+  <Style x:Key="Title" TargetType="TextBlock"><Setter Property="FontSize" Value="18"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
+  <Style x:Key="Small" TargetType="TextBlock"><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="#6B6860"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
+ </Window.Resources>
+ <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#FAF9F5"><StackPanel Margin="30,20,30,20">
+  <DockPanel Margin="2,0,2,16"><Button Name="Help" DockPanel.Dock="Right" Content="使用教程" Margin="10,0,0,0" VerticalAlignment="Center"/><Border DockPanel.Dock="Right" Background="#EFEDE7" CornerRadius="12" Padding="12,5" VerticalAlignment="Center"><TextBlock Text="HYPER-V    ·    0.95 预览版" FontSize="11" Foreground="#6B6860"/></Border><StackPanel><TextBlock Text="Claude VM" FontFamily="Georgia" FontSize="34"/><TextBlock Text="虚拟机工作台" Foreground="#6B6860"/></StackPanel></DockPanel>
+  <Border Style="{StaticResource Card}"><StackPanel><DockPanel><Border Name="Badge" DockPanel.Dock="Right" Background="#EEECE7" CornerRadius="12" Padding="12,4"><TextBlock Name="GateBadge" Text="尚未校验" FontSize="12"/></Border><TextBlock Text="网络与工作机" Style="{StaticResource Title}"/></DockPanel>
+   <Grid Margin="0,12,0,12"><Grid.ColumnDefinitions><ColumnDefinition Width="1.2*"/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel><TextBlock Text="预期出口 IPv4" Style="{StaticResource Small}"/><TextBlock Name="IP" Text="—" FontFamily="Consolas" FontSize="23"/></StackPanel><StackPanel Grid.Column="1"><TextBlock Text="网关" Style="{StaticResource Small}"/><TextBlock Name="GW" Text="读取中" Margin="0,3,0,0"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="工作机" Style="{StaticResource Small}"/><TextBlock Name="WS" Text="读取中" Margin="0,3,0,0"/></StackPanel></Grid>
+   <Border Background="#F6F6F3" Padding="15,11" CornerRadius="10" Margin="0,0,0,14">
+    <StackPanel>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <StackPanel><TextBlock Style="{StaticResource Small}" Text="上次 DNS 校验"/><TextBlock Name="DNSCheck" Margin="0,4,0,0" FontWeight="SemiBold" Text="无记录"/></StackPanel>
+      <StackPanel Grid.Column="1"><TextBlock Style="{StaticResource Small}" Text="转发授权 · 手动检查"/><TextBlock Name="ForwardCheck" Margin="0,4,0,0" FontWeight="SemiBold" Text="请刷新状态"/></StackPanel>
+      <StackPanel Grid.Column="2"><TextBlock Style="{StaticResource Small}" Text="当前窗口的文件服务"/><TextBlock Name="ServiceCheck" Margin="0,4,0,0" FontWeight="SemiBold" Text="未接入"/></StackPanel>
+     </Grid>
+     <Border Height="1" Margin="0,10,0,8" Background="#E3E4DF"/>
+     <DockPanel LastChildFill="True">
+      <TextBlock DockPanel.Dock="Right" Name="SnapshotTime" Style="{StaticResource Small}" Margin="10,2,0,0"/>
+      <Expander IsExpanded="False" HorizontalAlignment="Stretch">
+       <Expander.Header><StackPanel Orientation="Horizontal"><TextBlock FontSize="13" Text="最近事件" Margin="0,0,12,0"/><TextBlock Name="LastEvent" FontWeight="SemiBold" FontSize="13" Text="等待记录"/></StackPanel></Expander.Header>
+       <StackPanel Margin="24,7,0,2">
+        <TextBlock Name="HistoryBody" TextWrapping="Wrap" FontSize="13" LineHeight="22"/>
+        <TextBlock Text="仅显示本机各线路最近六次状态变化。历史结果不代表当前出口，请用「刷新状态」检查转发授权。" Margin="0,6,0,0" Style="{StaticResource Small}"/>
+       </StackPanel>
+      </Expander>
+     </DockPanel>
+    </StackPanel>
+   </Border>
+   <WrapPanel><Button Name="Open" Tag="accent" Background="#D97757" BorderBrush="#D97757" Foreground="White" FontWeight="SemiBold" Content="校验 IP 并打开虚拟机"/><Button Name="Stop" Content="安全关机"/><Button Name="Refresh" Content="刷新状态"/><TextBlock Text="初始桌面大小" VerticalAlignment="Center" Margin="10,0,8,0" Style="{StaticResource Small}"/><ComboBox Name="Resolution" Width="132" VerticalContentAlignment="Center" AutomationProperties.Name="初始桌面大小"><ComboBoxItem Tag="1600x900">1600 × 900</ComboBoxItem><ComboBoxItem Tag="1920x1080">1920 × 1080</ComboBoxItem><ComboBoxItem Tag="1366x768">1366 × 768</ComboBoxItem><ComboBoxItem Tag="fullscreen">全屏</ComboBoxItem></ComboBox></WrapPanel><TextBlock Name="GateInfo" Style="{StaticResource Small}" Margin="0,8,0,0" Text="上次门禁：暂无记录"/>
+   <WrapPanel Name="LoginControls" Margin="0,9,0,0" VerticalAlignment="Center"><TextBlock Text="工作机自动登录" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/><Label Target="{Binding ElementName=LoginName}" Content="用户名"/><TextBox Name="LoginName" Text="claude" Width="102" MaxLength="32" Padding="5" VerticalContentAlignment="Center"/><Label Target="{Binding ElementName=LoginPassword}" Content="密码"/><PasswordBox Name="LoginPassword" AutomationProperties.Name="工作机密码" Width="120" MaxLength="256" Padding="5" Margin="0,0,10,0"/><Button Name="SaveLogin" Content="保存凭据"/><Button Name="ClearLogin" Content="清除凭据"/></WrapPanel>
+   <TextBlock Name="LoginStatus" Style="{StaticResource Small}" Margin="0,4,0,0" Text="未保存，登录时手动输入"/>
+  </StackPanel></Border>
+  <Border Style="{StaticResource Card}"><DockPanel><Button Name="NewProfile" DockPanel.Dock="Right" Margin="8,0,0,0" Content="添加网络线路"/><Button Name="SelectProfile" DockPanel.Dock="Right" Margin="8,0,0,0" Content="应用选择"/><StackPanel DockPanel.Dock="Left" Width="142"><TextBlock Text="静态出口" Style="{StaticResource Title}"/><TextBlock Text="仅在两台关机时切换" Style="{StaticResource Small}"/></StackPanel><ComboBox Name="Profiles" MinWidth="100" VerticalContentAlignment="Center"/></DockPanel></Border>
+  <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="传文件" Style="{StaticResource Title}"/>
+   <TextBlock Name="TransferHint" Style="{StaticResource Small}" Margin="0,4,0,0" Text="正在读取工作机状态。"/>
+   <Grid Margin="0,12,0,8"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+    <Border Name="DropBox" AllowDrop="True" Background="#FAF9F5" CornerRadius="10" Padding="14"><StackPanel><TextBlock Text="电脑 → 虚拟机" FontWeight="SemiBold"/>
+     <TextBlock Name="Picked" Style="{StaticResource Small}" Text="把电脑上的文件拖到这里即可发送。" Margin="0,5,0,8" TextTrimming="CharacterEllipsis" MaxHeight="40"/>
+     <WrapPanel><Button Name="Send" Content="选择文件并发送…" HorizontalAlignment="Left" Tag="accent" Background="#D97757" BorderBrush="#D97757" Foreground="White"/><Button Name="Pair" Content="发送首次接入向导" ToolTip="只发送本机生成的 connect.py，只能交给自己的工作机。"/></WrapPanel>
+     <TextBlock Text="虚拟机里打开「电脑发来的文件」" Style="{StaticResource Small}" Margin="0,10,0,2"/>
+     <TextBox Name="InboxPath" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="Wrap" FontSize="12" AutomationProperties.Name="虚拟机收件目录"/>
+    </StackPanel></Border>
+    <Border Grid.Column="2" Background="#FAF9F5" CornerRadius="10" Padding="14"><StackPanel><TextBlock Text="虚拟机 → 电脑" FontWeight="SemiBold"/>
+     <TextBlock Text="在虚拟机里将结果放入「发回电脑的文件」。" Style="{StaticResource Small}" Margin="0,5,0,3"/>
+     <TextBox Name="OutboxPath" IsReadOnly="True" BorderThickness="0" Background="Transparent" TextWrapping="Wrap" FontSize="12" AutomationProperties.Name="虚拟机交回目录"/>
+     <WrapPanel Margin="0,8,0,0"><Button Name="Receive" Content="取回到电脑"/><Button Name="Folder" Content="打开接收文件夹"/></WrapPanel>
+     <TextBlock Text="@ROOT@\Claude-HyperV\shared\from-vm" Style="{StaticResource Small}" Margin="0,5,0,0"/>
+    </StackPanel></Border>
+   </Grid>
+   <WrapPanel><Button Name="Prepare" Visibility="Collapsed" Content="连接传输盘" ToolTip="重试连接工作机的专用传输盘。"/></WrapPanel>
+   <Expander Header="双向同步和项目打包" Margin="0,8,0,0"><StackPanel Margin="6,5">
+    <TextBlock Text="同步会发送已选文件，再取回交回目录内的文件。未选择文件时只取回。" Style="{StaticResource Small}"/>
+    <WrapPanel Margin="0,6,0,0"><Button Name="Pick" Content="选择待同步文件…"/><Button Name="Sync" Content="立即双向同步"/><Button Name="Pack" Content="项目交接打包"/><Button Name="CopyPrompt" Content="复制交接提示词"/></WrapPanel>
+   </StackPanel></Expander>
+   <Expander Header="最近传输" Margin="0,8,0,0"><TextBlock Name="History" Text="暂无已完成的传输" Style="{StaticResource Small}" Margin="6,5"/></Expander>
+  </StackPanel></Border>
+  <TextBlock Name="Notice" Text="正在连接本地控制进程…" TextWrapping="Wrap" FontWeight="SemiBold" Margin="5,1,5,8"/>
+  <Expander Header="运行日志" Margin="4,0"><TextBox Name="Log" IsReadOnly="True" IsReadOnlyCaretVisible="False" VerticalScrollBarVisibility="Auto" Background="#F5F4EF" BorderThickness="0" Height="96" Padding="9" Margin="0,6,0,0" FontSize="12"/></Expander>
+ </StackPanel></ScrollViewer>
+</Window>
