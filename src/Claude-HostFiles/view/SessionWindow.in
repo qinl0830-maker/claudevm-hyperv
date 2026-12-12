@@ -1,0 +1,120 @@
+using System;
+using System.ComponentModel;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Virtualization.Client.Interop;
+using AxMicrosoft.Virtualization.Client.Interop;
+
+namespace ClaudeVM {
+ internal sealed class SessionWindow : System.Windows.Forms.Form {
+  [ComImport, Guid("C1E6743A-41C1-4A74-832A-0DD06C1C7A0E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface PasswordSetter { void SetClearTextPassword(IntPtr bstr); }
+  readonly AxMsRdpClient10NotSafeForScripting client=new AxMsRdpClient10NotSafeForScripting();
+  readonly System.Windows.Forms.Timer resizeTimer=new System.Windows.Forms.Timer();
+  const string Service="00000d3d-facb-11e6-bd58-64006a7986d3";
+  const string DesktopTitle="Claude";
+  bool closing, sessionConnected;
+  int redraws;
+  internal SessionWindow(string mode){
+   Opacity=0;Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+   FormClosed+=delegate{Environment.Exit(0);};
+   Text=DesktopTitle;StartPosition=FormStartPosition.CenterScreen;
+   Size size;switch(mode){case "1600x900":size=new Size(1600,900);break;case "1920x1080":size=new Size(1920,1080);break;case "1366x768":size=new Size(1366,768);break;case "fullscreen":size=Screen.PrimaryScreen.Bounds.Size;break;default:throw new InvalidDataException();}
+   if(mode=="fullscreen"){FormBorderStyle=FormBorderStyle.None;WindowState=FormWindowState.Maximized;}
+   else{FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;}
+   var area=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(area.Width-30,size.Width),Math.Min(area.Height-66,size.Height));
+   // Keep a one-to-one viewport. Window movement and restore must not resize the RDP surface.
+   ClientSize=DisplaySize();
+   ((ISupportInitialize)client).BeginInit();client.Size=ClientSize;Controls.Add(client);((ISupportInitialize)client).EndInit();
+   resizeTimer.Tick+=delegate{UpdateDisplay();};
+   ClientSizeChanged+=delegate{QueueDisplayUpdate();};
+   ResizeEnd+=delegate{QueueDisplayUpdate();};
+   Activated+=delegate{QueueDisplayUpdate();};
+   client.OnConnected+=async delegate{
+    if(closing||sessionConnected)return;
+    sessionConnected=true;QueueDisplayUpdate();
+    await Task.Delay(1150);
+    if(closing||!sessionConnected)return;
+    int result=20;
+    try{result=await Task.Run(()=>Desktop.Send("connect"));}catch{}
+    if(closing||!sessionConnected)return;
+    // The authenticated desktop and the application window have independent readiness.
+    switch(result){
+     case 0: break;
+     case 11: Text="Claude · 工作机桌面（窗口助手未就绪，11）";break;
+     case 13: Text="Claude · 工作机桌面（未找到 Claude 主窗口，13）";break;
+     case 14: Text="Claude · 工作机桌面（未确认全屏或焦点，14）";break;
+     default: LaunchFailure("窗口助手校验或通信失败（代码 "+result+"）。请关闭此窗口，在管理工作台检查连接。");return;
+    }
+    Opacity=1;Activate();client.Focus();
+   };
+   Shown+=async delegate{
+    await Task.Delay(65000);
+    if(!closing&&!sessionConnected&&Opacity==0)LaunchFailure("工作机桌面连接超时。请关闭此窗口，在管理工作台检查连接。");
+   };
+   client.OnLoginComplete+=delegate{QueueDisplayUpdate();};
+   client.OnRemoteDesktopSizeChange+=delegate{QueueDisplayUpdate();};
+   FormClosing+=delegate{closing=true;resizeTimer.Stop();};client.OnDisconnected+=(sender,args)=>{sessionConnected=false;resizeTimer.Stop();if(!closing)BeginInvoke((Action)(()=>{Opacity=1;Text="Claude VM · 桌面连接已断开";client.Visible=false;Controls.Add(new Label{Text="桌面连接已断开（代码 "+args.discReason+"）。关闭此窗口后，可在工作台重新校验并连接。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});}));};
+  }
+  void LaunchFailure(string message){
+   closing=true;sessionConnected=false;resizeTimer.Stop();
+   client.Visible=false;Text="ClaudeVM · 连接未完成";
+   Controls.Add(new Label{Text=message,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});
+   Opacity=1;
+  }
+  Size DisplaySize(){
+   // MS-RDPEDISP requires an even width and dimensions between 200 and 8192 pixels.
+   return new Size(Math.Max(200,Math.Min(8192,ClientSize.Width)) & ~1,
+                   Math.Max(200,Math.Min(8192,ClientSize.Height)));
+  }
+  // Keep the negotiated desktop size stable. Restore only the local paint surface and focus.
+  void QueueDisplayUpdate(){
+   if(closing || !sessionConnected)return;
+   resizeTimer.Stop();
+   if(WindowState==FormWindowState.Minimized)return;
+   redraws=2;
+   resizeTimer.Interval=160;
+   resizeTimer.Start();
+  }
+  void UpdateDisplay(){
+   resizeTimer.Stop();
+   if(closing || !sessionConnected || WindowState==FormWindowState.Minimized ||
+      !client.IsHandleCreated || !client.Visible || client.IsDisposed)return;
+   client.Invalidate(true);client.Refresh();
+   if(--redraws>0){resizeTimer.Interval=600;resizeTimer.Start();}
+   if(Form.ActiveForm==this && client.CanFocus && !client.ContainsFocus)client.Focus();
+  }
+  protected override void Dispose(bool disposing){
+   if(disposing){closing=true;sessionConnected=false;resizeTimer.Dispose();}
+   base.Dispose(disposing);
+  }
+  internal void Configure(Guid machine,bool textClipboard){
+   if(machine==Guid.Empty)throw new InvalidDataException();
+   var extended=(IMsRdpExtendedSettings)client.GetOcx();object enabled=true,service=Service;
+   extended.set_Property("HvSocketEnabled",ref enabled);extended.set_Property("HvSocketServiceId",ref service);
+   client.Server=machine.ToString("D");var remoteSize=client.Size;client.DesktopWidth=remoteSize.Width;client.DesktopHeight=remoteSize.Height;client.ColorDepth=32;
+   client.TransportSettings.GatewayUsageMethod=0;var adv=client.AdvancedSettings9;
+   adv.EnableAutoReconnect=false;adv.EnableCredSspSupport=false;adv.SmartSizing=false;adv.BitmapPersistence=0;
+   adv.RedirectDrives=false;adv.RedirectDevices=false;adv.RedirectPorts=false;adv.RedirectPrinters=false;adv.RedirectSmartCards=false;adv.RedirectPOSDevices=false;adv.RedirectClipboard=textClipboard;adv.AudioCaptureRedirectionMode=false;
+   var local=(IMsRdpClientNonScriptable5)client.GetOcx();local.RedirectDynamicDevices=false;local.RedirectDynamicDrives=false;local.AllowCredentialSaving=false;local.PromptForCredentials=false;local.PromptForCredsOnClient=false;
+   adv.CachePersistenceActive=0;
+   client.ConnectingText="正在通过 Hyper-V 套接字连接工作机…";
+  }
+  internal void Supply(Login store){store.Read((user,secret)=>{client.UserName=user;client.Domain="Xorg";var native=(PasswordSetter)client.GetOcx();IntPtr buffer=Marshal.SecureStringToBSTR(secret);try{native.SetClearTextPassword(buffer);}finally{Marshal.ZeroFreeBSTR(buffer);}});}
+  internal static void Open(Guid machine,string mode,bool textClipboard){
+   if(machine!=Login.Registered())throw new InvalidDataException();
+   ShowSession(mode,window=>{window.Configure(machine,textClipboard);window.Supply(new Login(Files.Root+@"\state",machine));window.client.Connect();});
+  }
+  static void ShowSession(string mode,Action<SessionWindow> connect){
+   var started=new TaskCompletionSource<bool>();var thread=new Thread(()=>{try{using(var window=new SessionWindow(mode)){
+    window.Shown+=delegate{try{connect(window);started.TrySetResult(true);}catch{started.TrySetResult(false);window.Close();}};
+    Application.Run(window);
+   }}catch{started.TrySetResult(false);}finally{started.TrySetResult(false);}});
+   thread.IsBackground=true;thread.SetApartmentState(ApartmentState.STA);thread.Start();if(!started.Task.GetAwaiter().GetResult())throw new IOException();
+  }
+ }
+}

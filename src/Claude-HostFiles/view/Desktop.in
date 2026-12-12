@@ -1,0 +1,107 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using System.Security.Cryptography;
+namespace ClaudeVM {
+ internal class Desktop : System.Windows.Forms.Form {
+  internal static bool Quick=true;
+  readonly Bridge link=new Bridge();
+  readonly Label note=new Label();
+  readonly string action;
+  readonly Timer monitor=new Timer{Interval=850};
+  [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr h,int n);
+  [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
+  const string Dir=@"@ROOT@\Claude-HostFiles\view";
+  internal static int Send(string mode){
+   using(var file=File.OpenRead(Dir+@"\window_host.py"))using(var hash=SHA256.Create()){
+    if(BitConverter.ToString(hash.ComputeHash(file)).Replace("-","")!="HOST_DIGEST")return 18;
+    using(var p=Process.Start(Bridge.FileProcess(@"view\window_host.py",mode))){
+     if(!p.WaitForExit(51000)){p.Kill();return 19;}return p.ExitCode;
+    }
+   }
+  }
+  static string SavedWindowSize(){
+   try{
+    string file=Path.Combine(Files.Root,@"state\desktop-resolution.txt");Files.Local(file);
+    if(File.Exists(file)&&new FileInfo(file).Length<64){
+     var mode=File.ReadAllText(file).Trim();
+     if(mode=="1366x768"||mode=="1920x1080"||mode=="1600x900")return mode;
+    }
+   }catch(IOException){}catch(UnauthorizedAccessException){}
+   return "1600x900";
+  }
+  static Process Existing(){
+   foreach(var name in new[]{"ClaudeView","ClaudeVM"})foreach(var p in Process.GetProcessesByName(name)){
+    if(p.Id==Process.GetCurrentProcess().Id||p.SessionId!=Process.GetCurrentProcess().SessionId)continue;
+    var title=p.MainWindowTitle;
+    if(name=="ClaudeView"?(title=="Claude"||title.StartsWith("Claude · ")):title.StartsWith("Claude VM · 工作机桌面"))return p;
+   }
+   return null;
+  }
+  Task<Dictionary<string,object>> Request(object q){return Task.Run(()=>link.Run(q,delegate(string s){}));}
+  static bool OK(Dictionary<string,object> r){return r.ContainsKey("ok")&&true.Equals(r["ok"]);}
+  FILE_METHODS
+  Desktop(string mode){
+   action=mode;Text="ClaudeVM";ClientSize=new Size(406,151);BackColor=Color.FromArgb(250,249,245);
+   Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);StartPosition=FormStartPosition.CenterScreen;
+   FormBorderStyle=FormBorderStyle.FixedDialog;ControlBox=false;
+   Controls.Add(new Label{Text="Claude",Font=new Font("Georgia",24),ForeColor=Color.FromArgb(178,79,48),Dock=DockStyle.Top,Height=81,TextAlign=ContentAlignment.BottomCenter});
+   note.Dock=DockStyle.Bottom;note.Height=63;note.Font=new Font("Microsoft YaHei UI",10);note.TextAlign=ContentAlignment.TopCenter;note.Text="正在核验固定出口和 DNS…";Controls.Add(note);
+   monitor.Tick+=delegate{if(link.Exited)Close();};
+   FormClosed+=delegate{monitor.Stop();projectHost=null;link.Dispose();};
+   Shown+=Start;
+  }
+  async void Start(object sender,EventArgs args){
+   try{
+    var existing=Existing();
+    if(existing==null&&action=="desktop"){Fail("当前没有已连接的窗口。请从原工作台打开工作机桌面。");return;}
+    await Task.Run(()=>link.Connect());
+    if(existing!=null||action=="check"){
+     var reply=await Request(new{op="focus",mode=action,target=existing==null?0:existing.Id});
+     if(!OK(reply)){Fail("出口、DNS 或当前窗口未通过核验。已停止打开，请在「管理工作台」刷新状态并重新校验。");return;}
+     int result=Convert.ToInt32(((Dictionary<string,object>)reply["data"])["result"]);
+     if(result!=0){Environment.ExitCode=result;Fail(result==14?"Claude 未确认全屏或焦点。请检查虚拟机内的应用窗口。":result==13?"未找到 Claude 主窗口。请检查虚拟机内的应用。":"未能验证虚拟机窗口助手。请确认已启用独立窗口。");return;}
+     if(action!="check"){
+      existing.Refresh();var h=existing.MainWindowHandle;
+      if(IsIconic(h))ShowWindowAsync(h,9);SetForegroundWindow(h);
+     }
+     Environment.ExitCode=0;Close();return;
+    }
+    var status=await Request(new{op="status"});
+    if(!OK(status))throw new IOException();
+    var name=(string)((Dictionary<string,object>)status["data"])["active"];
+    if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[A-Za-z0-9_-]{1,42}\z"))throw new IOException();
+    if(Existing()!=null)throw new IOException();
+    var opened=await Request(new{op="open",name=name,resolution=SavedWindowSize()});
+    if(!OK(opened))throw new IOException();
+    note.Text="正在连接项目文件和 Claude 窗口…";
+    bool ready=false;try{ready=await StartFiles();}catch{}
+    Hide();monitor.Start();
+    if(!ready&&!link.Exited)MessageBox.Show("项目文件连接未确认，请在「接入工作台」检查文件服务，首次使用请发送接入向导。","ClaudeVM");
+    Environment.ExitCode=0;
+   }catch(System.ComponentModel.Win32Exception e){if(e.NativeErrorCode==1223){Environment.ExitCode=1223;Close();}else Fail("未能启动本地验证进程。");}
+   catch{Fail("未能完成连接验证。请在原工作台检查当前出口和工作机状态。");}
+  }
+  void Fail(string msg){if(Environment.ExitCode==0)Environment.ExitCode=1;MessageBox.Show(this,msg,"ClaudeVM",MessageBoxButtons.OK,MessageBoxIcon.Warning);Close();}
+  [STAThread]static int Main(string[] args){
+   try{
+    foreach(var key in new[]{"TMP","TEMP"})Environment.SetEnvironmentVariable(key,Files.Root+@"\tmp");
+    if(args.Length==4&&args[0]=="--worker"){Bridge.Broker(args);return 0;}
+    if(args.Length>1||(args.Length==1&&args[0]!="--desktop"&&args[0]!="--check"))return 2;
+    bool first;
+    using(var single=new System.Threading.Mutex(true,@"Local\ClaudeViewEntry",out first)){
+     if(!first&&Existing()==null)return 3;
+     Application.EnableVisualStyles();
+     Application.Run(new Desktop(args.Length==0?"open":args[0].Substring(2)));
+     return Environment.ExitCode;
+    }
+   }catch{return 1;}
+  }
+ }
+}
