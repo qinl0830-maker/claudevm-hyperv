@@ -48,6 +48,149 @@ MAX_CMD_LEN = 32 * 1024
 MAX_CHUNK = 16 * 1024
 DEFAULT_TIMEOUT = 300
 MAX_TIMEOUT = 600
+HOST_MAX_TIMEOUT = 3600
+
+_HOST_DENY_PATTERNS = [
+    (r"claude-hyperv|claude-novproxy|antigravity-novproxy|claude-hostfiles", "protected VM/proxy/bridge directory"),
+    (r"pair\.bin|claude-routes\.yaml|deploy_key|\.ssh[\\/]|\\.gnupg[\\/]|\\.aws[\\/]", "protected credential/key file"),
+    (r"\bnetsh\b|\b(set|new|remove|disable|enable|restart)-net\w*|\broute\s+(add|change|delete)\b|\brasdial\b", "network/IP/DNS modification blocked"),
+    (r"\b(start|stop|restart|set|remove|new|checkpoint)-vm\b|\bvmms\b|\bvmwp\b", "Hyper-V VM control blocked"),
+    (r"internet\s+settings|proxyenable|proxyserver", "system proxy modification blocked"),
+    (r"-verb\s+runas|\brunas(\.exe)?\b|\bbcdedit\b|\bdiskpart\b|\bformat\s+[a-z]:", "elevation or disk-level command blocked"),
+    (r"(stop-process|taskkill|tskill|stop-service|restart-service|set-service|\bsc(\.exe)?\s+(stop|delete|config))[\s\S]{0,160}(novproxy|mihomo|guard|clash|claudeview|claudevm|clipboardrecovery|host\.py|relay\.py)", "stopping protected proxy/VM/bridge process blocked"),
+]
+_HOST_DENY_RES = [(re.compile(pat, re.I), msg) for pat, msg in _HOST_DENY_PATTERNS]
+
+
+def _check_host_command(command):
+    for rx, msg in _HOST_DENY_RES:
+        if rx.search(command):
+            raise ValueError("host command rejected: " + msg)
+
+
+def _resolve_host_cwd(rel_cwd):
+    if not rel_cwd:
+        return f.policy.local(f.PROJECTS) if f.PROJECTS.is_dir() else Path.home()
+    if not isinstance(rel_cwd, str) or len(rel_cwd) > 512:
+        raise ValueError("invalid cwd")
+    _check_host_command(rel_cwd)
+    if "工作台源码" in rel_cwd:
+        raise ValueError("protected directory: 工作台源码")
+    p = Path(rel_cwd.strip())
+    if not p.is_absolute():
+        p = f.PROJECTS / p
+    target = f.policy.local(p)
+    if not target.is_dir():
+        raise ValueError("cwd directory not found: " + str(rel_cwd))
+    return target
+
+
+def _kill_pid_tree(pid):
+    if not pid:
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/T", "/F"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except Exception:
+        pass
+
+
+def _host_worker(job_dir, info, host_cwd, command, shell, timeout_sec):
+    t0 = time.monotonic()
+    in_dir = job_dir / "in"
+    out_dir = job_dir / "out"
+    proc = None
+    try:
+        if ctypes.windll.shell32.IsUserAnAdmin():
+            raise RuntimeError("普通用户权限限定")
+        in_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        info.update(state="running", stage="host_exec")
+        _save_state(job_dir, info)
+
+        env = dict(os.environ)
+        env["PROJECT_ROOT"] = str(host_cwd)
+        env["PROJECTS_ROOT"] = str(f.PROJECTS)
+        env["PYTHONUTF8"] = "1"
+        if TOOLS_DIR.is_dir():
+            env["PATH"] = str(TOOLS_DIR) + os.pathsep + env.get("PATH", "")
+
+        if shell == "cmd":
+            payload = in_dir / "payload.cmd"
+            payload.write_bytes(("@echo off\r\nchcp 65001 >nul\r\n" + command + "\r\n").encode("utf-8"))
+            cmd_args = ["cmd.exe", "/d", "/c", str(payload)]
+        else:
+            payload = in_dir / "payload.ps1"
+            ps_prefix = (
+                "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n"
+                "[Console]::OutputEncoding = $OutputEncoding\r\n"
+            )
+            payload.write_bytes((ps_prefix + command + "\r\n").encode("utf-8-sig"))
+            ps_exe = str(WIN / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+            cmd_args = [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(payload)]
+
+        stdout_file = out_dir / "stdout.txt"
+        stderr_file = out_dir / "stderr.txt"
+        with stdout_file.open("wb") as fout, stderr_file.open("wb") as ferr:
+            proc = subprocess.Popen(
+                cmd_args,
+                cwd=str(host_cwd),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=fout,
+                stderr=ferr,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            _active["host_pid"] = proc.pid
+            try:
+                code = proc.wait(timeout=timeout_sec)
+            except subprocess.TimeoutExpired:
+                _kill_pid_tree(proc.pid)
+                info.update(
+                    state="timed_out",
+                    stage="done",
+                    finished_at=_now(),
+                    elapsed_sec=round(time.monotonic() - t0, 2),
+                    error=f"host command timed out after {timeout_sec}s",
+                )
+                return
+
+        if info.get("cancel_requested") or _active.get("cancel_requested"):
+            info.update(
+                state="cancelled",
+                stage="done",
+                finished_at=_now(),
+                elapsed_sec=round(time.monotonic() - t0, 2),
+            )
+            return
+
+        info.update(
+            state="completed" if code == 0 else "failed",
+            stage="done",
+            exit_code=code,
+            finished_at=_now(),
+            elapsed_sec=round(time.monotonic() - t0, 2),
+        )
+    except Exception as exc:
+        info.update(
+            state="error",
+            stage="done",
+            finished_at=_now(),
+            elapsed_sec=round(time.monotonic() - t0, 2),
+            error=str(exc)[:1000],
+        )
+    finally:
+        try:
+            _save_state(job_dir, info)
+        finally:
+            _active.clear()
+            _gate.release()
 
 _gate = threading.Lock()
 _active = {}
@@ -639,17 +782,24 @@ def dispatch(
         available, groups = _tool_index()
         projects = _load_registry()
         backend = _backend()
+        items = {name: dict(mode="readonly", kind=project_kind(projects[name]["path"]), download_allowed=grants.allowed(projects[name]["path"]), tasks=offline_tasks.names(SHELL_DIR, name, f.policy.local))
+                 for name in projects}
+        items["host"] = {
+            "mode": "host_exec",
+            "description": "All-drive normal-user host command execution (pass any non-protected directory path as cwd). Blocks IP/DNS/proxy/Hyper-V VM/workbench source/credential tampering and elevation.",
+            "max_timeout_sec": HOST_MAX_TIMEOUT,
+            "networking": "host_normal_user",
+        }
         return {
             "sandbox_available": bool(backend),
             "sandbox_backend": backend,
-            "projects": {name: dict(mode="readonly", kind=project_kind(projects[name]["path"]), download_allowed=grants.allowed(projects[name]["path"]), tasks=offline_tasks.names(SHELL_DIR, name, f.policy.local))
-                         for name in projects},
+            "projects": items,
             "guide": dict(offline_tasks.GUIDE, lookup="Use @doctor for readiness and @recent for lost job IDs. Reuse tasks and available tools. @ensure name checks installed files, verified cache and offline tools first. Only approved projects can request verified guest downloads. Poll returned job_id to confirm --version. Never replay unknown results."),
             "tool_groups": groups,
             "offline_installable": portable_tools.lookup("",available),
-            "available_tools": (["powershell", "cmd"] + available) if backend else [],
-            "project": r"C:\work\project (filtered text snapshot)",
-            "output": r"C:\work\out (temporary outputs, no automatic import)",
+            "available_tools": (["powershell", "cmd"] + available) if backend else ["powershell", "cmd"],
+            "project": r"C:\work\project (filtered text snapshot for sandbox projects; direct path for project='host')",
+            "output": r"C:\work\out (temporary outputs for sandbox projects)",
             "active": bool(_active),
         }
 
@@ -684,6 +834,9 @@ def dispatch(
         sid = _active.get("sandbox_id")
         if sid:
             threading.Thread(target=_stop_sandbox, args=(sid,), daemon=True).start()
+        hpid = _active.get("host_pid")
+        if hpid:
+            threading.Thread(target=_kill_pid_tree, args=(hpid,), daemon=True).start()
         return {"job_id": job_id, "state": "cancelling"}
 
     if action == "run":
@@ -740,6 +893,54 @@ def dispatch(
             command, shell = result
         elif cmd_head.startswith("@"):
             raise ValueError("Unknown project operation. Use action=projects to discover registered capabilities.")
+        if project == "host":
+            if shell not in ("powershell", "cmd"):
+                raise ValueError("shell must be powershell or cmd")
+            _check_host_command(command)
+            host_cwd = _resolve_host_cwd(cwd)
+            t_sec = DEFAULT_TIMEOUT if timeout_sec is None else int(timeout_sec)
+            if not (5 <= t_sec <= HOST_MAX_TIMEOUT):
+                raise ValueError(f"timeout_sec must be between 5 and {HOST_MAX_TIMEOUT}")
+            if not _gate.acquire(False):
+                raise ValueError("another job is currently running: " + str(_active.get("job_id")))
+            launched = False
+            try:
+                f.policy.local(JOBS_DIR).mkdir(parents=True, exist_ok=True)
+                jid = uuid.uuid4().hex
+                job_dir = JOBS_DIR / jid
+                job_dir.mkdir()
+                info = {
+                    "job_id": jid,
+                    "project": "host",
+                    "mode": "host_exec",
+                    "shell": shell,
+                    "cwd": str(host_cwd),
+                    "timeout_sec": t_sec,
+                    "state": "queued",
+                    "stage": "queued",
+                    "started_at": _now(),
+                    "networking": "host_normal_user",
+                }
+                _save_state(job_dir, info)
+                _active.update(job_id=jid, project="host", state="queued")
+                threading.Thread(
+                    target=_host_worker,
+                    args=(job_dir, info, host_cwd, command, shell, t_sec),
+                    daemon=True,
+                ).start()
+                launched = True
+                return {
+                    "job_id": jid,
+                    "project": "host",
+                    "mode": "host_exec",
+                    "cwd": str(host_cwd),
+                    "state": "queued",
+                    "hint": "Poll with action='status' and this job_id until state is completed, failed, timed_out, cancelled, or error.",
+                }
+            finally:
+                if not launched:
+                    _active.clear()
+                    _gate.release()
         backend = _backend()
         if not backend:
             raise ValueError(_missing_sandbox() + "不会在宿主机执行。")

@@ -113,7 +113,14 @@ def perform(root,name,a):
             root=policy.local(PROJECTS)
             if not root.is_dir():raise ValueError("project workspace offline")
             if name=="project_command":
-                import project_shell
+                import importlib, project_shell
+                ps_path=BASE/"project_shell.py"
+                mtime=ps_path.stat().st_mtime_ns
+                if getattr(project_shell,"_loaded_mtime",None)!=mtime and not getattr(project_shell,"_active",None):
+                    project_shell=importlib.reload(project_shell)
+                    project_shell._loaded_mtime=mtime
+                elif getattr(project_shell,"_loaded_mtime",None) is None:
+                    project_shell._loaded_mtime=mtime
                 return project_shell.dispatch(**a)
             if name=="create_directory":
                 path=check(root,a["path"],True)
