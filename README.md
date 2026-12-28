@@ -1,6 +1,6 @@
 <h1 align="center">ClaudeVM</h1>
 
-<p align="center">双击 Windows 桌面上的 ClaudeVM，直接打开官方 Claude Desktop。</p>
+<p align="center"><strong>让官方 Claude Desktop 走固定出口，直接读写 Windows 上的项目。</strong></p>
 
 <p align="center">
   <a href="BUILD.md">构建指南</a> ·
@@ -11,18 +11,41 @@
 
 ![ClaudeVM 界面示意，左侧是 Windows 桌面快捷方式，右侧是 Claude 的新对话窗口和中文输入框](docs/images/claude-window.png)
 
-## 日常使用
+## 为什么用 ClaudeVM
 
-首次设置完成后，虚拟机会在后台自动启动。固定出口 IPv4 和 DNS 核验通过后，Claude 才能联网。
+你可以给 Claude 单独配置固定公网 IP，同时保留熟悉的 Windows 工作环境。Claude Code 修改项目后，在原来的编辑器里就能看到结果，无需把文件复制进虚拟机再传回来。
 
-- **聊天**　用 Windows 输入法打中文，按 `Ctrl + V` 粘贴截图，或把文件拖进对话框。
-- **写代码**　在[标准模式](docs/使用指南.md#标准模式和严格隔离模式)下，点「菜单 → 添加文件夹」授权 Windows 项目。在 Claude Code 的「我的电脑」里就能打开它。
-- **回到对话**　窗口最小化后，再双击桌面图标就能回到原窗口。
+首次设置后，**双击桌面图标就能打开 Claude**。ClaudeVM 在后台自动启动两台 Hyper-V 虚拟机，一台运行 Claude，另一台负责网络校验和断网保护。
 
-## 使用前准备
+## 主要功能
+
+| ClaudeVM | 日常使用 |
+| --- | --- |
+| 固定出口 | 启动时核对固定 IPv4 和 DNS，运行中定期复查。校验失败就断网，通过后再恢复。 |
+| 桌面操作 | 用 Windows 输入法打中文，粘贴截图，拖入附件。最小化后双击图标回到原窗口。 |
+| 本机项目 | 标准模式下，从 Claude Code 的「我的电脑」打开已授权的 Windows 文件夹。 |
+| 运行命令 | 另行授权后，可跨子目录调用本机 Python、Node.js 和 Git，跑测试、开预览。 |
+| 改动撤销 | 修改前自动备份。在「查看改动和撤销」中按项目整批撤销[已备份的改动](docs/1.6-工作目录.md#改动记录)。 |
+| 严格隔离 | 文件工具只能访问已添加的目录，关闭「我的电脑」挂载和本机预览。 |
+
+### 用 Claude Code 修改本机网站
+
+在「菜单 → 添加文件夹」中授权网站项目，从 Claude Code 的「我的电脑」打开它。允许本机命令后，试试下面这条指令。
+
+> 修复首页在手机上横向滚动的问题。跑一遍现有测试，启动本地预览，把预览地址和改动的文件列给我。
+
+用 Windows 浏览器打开预览地址检查效果。不满意时，在 ClaudeVM 菜单里查看改动，选择要撤销的那一批。
+
+> **网络保护范围**　固定出口保护适用于虚拟机里的 Claude。标准模式下，在 Windows 上运行的程序可能使用电脑自己的网络。详见[文件与命令权限](docs/使用指南.md#标准模式和严格隔离模式)。
+
+## 开始使用
 
 **1.6 正式修订版**　此仓库仅提供源码，暂无安装包下载。
 
-使用 Windows 10/11 专业版或企业版（x64），启用 Hyper-V。请自备 Claude 账号、具有固定公网 IPv4 出口的 SOCKS5 代理，以及支持 TUN 的 VPN 或兼容的 HTTPS 订阅。
+1. [检查电脑配置](docs/使用指南.md#部署前检查)。需要 Windows 10/11 专业版或企业版（x64），并启用 Hyper-V。
+2. 准备 Claude 账号、具有固定公网 IPv4 出口的 SOCKS5 代理，以及支持 TUN 的 VPN 或兼容的 HTTPS 订阅。
+3. 按[构建指南](BUILD.md)生成安装包，再按[首次设置](docs/使用指南.md#从源码到第一次使用)完成部署和登录。
+
+[视频抽帧](docs/1.6-离线视频审阅.md) · [更新 Claude](docs/使用指南.md#检查-claude-桌面端更新) · [验收与维护](ACCEPTANCE.md) · [MIT 许可证](LICENSE)
 
 ClaudeVM 是独立社区项目，与 Anthropic 无隶属关系。
