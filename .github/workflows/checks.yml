@@ -15,9 +15,44 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - run: python -m pip install PyYAML cryptography psutil lxml Pillow python-docx python-pptx XlsxWriter openpyxl pypdf pycdlib python-debian PGPy standard-imghdr
-      - run: python -B -m unittest discover -v
-      - run: python -B src/Claude-HostFiles/view/test_view.py
+      - run: python -m pip install PyYAML cryptography psutil lxml Pillow python-docx python-pptx XlsxWriter openpyxl pypdf==6.21.1 pycdlib python-debian PGPy standard-imghdr
+      - name: Prepare Windows test dependencies on the hosted runner
+        shell: powershell
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows runner required' }
+          $gac = "$env:windir\Microsoft.NET\assembly\GAC_64"
+          if (!(Test-Path "$gac\Microsoft.Virtualization.Client.RdpClientAxHost\*\*.dll")) {
+            # Only the client assemblies used by csc. No hypervisor, VM or switch.
+            $tools = Install-WindowsFeature -Name RSAT-Hyper-V-Tools -IncludeAllSubFeature
+            if (!$tools.Success -or $tools.RestartNeeded -eq 'Yes') { throw 'Hyper-V client assemblies unavailable' }
+          }
+      - name: Compile and run the suite as an ordinary Windows user
+        shell: powershell
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows runner required' }
+          $work = New-Item -ItemType Directory -Path "D:\cvm-$env:GITHUB_RUN_ID"
+          $name = 'CvmChecks'
+          $password = ConvertTo-SecureString ([guid]::NewGuid().ToString('N') + 'Aa!7') -AsPlainText -Force
+          $user = New-LocalUser -Name $name -Password $password
+          try {
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$name", $password)
+            icacls.exe $work.FullName /grant ("*{0}:(OI)(CI)M" -f $user.SID.Value)
+            if ($LASTEXITCODE) { throw 'Cannot prepare isolated workspace' }
+            git archive --format=zip --output="$work\source.zip" HEAD
+            if ($LASTEXITCODE) { throw 'Source export failed' }
+            Expand-Archive -LiteralPath "$work\source.zip" -DestinationPath "$work\source"
+            $python = (Get-Command python.exe).Source
+            $child = Start-Process -FilePath $python -ArgumentList '-B -X utf8 .github\windows_checks.py' -Credential $cred -LoadUserProfile -WorkingDirectory "$work\source" -WindowStyle Hidden -PassThru
+            $null = $child.Handle
+            while (!$child.WaitForExit(30000)) {
+              if (Test-Path "$work\checks.txt") { Get-Content "$work\checks.txt" -Tail 1 -Encoding UTF8 }
+            }
+            if (Test-Path "$work\checks.txt") { Get-Content "$work\checks.txt" -Encoding UTF8 }
+            if ($child.ExitCode -ne 0) { throw "Source checks failed ($($child.ExitCode))" }
+          } finally {
+            Remove-LocalUser -SID $user.SID
+          }
       - name: Offline network checks on PowerShell 7
         shell: pwsh
         run: |
