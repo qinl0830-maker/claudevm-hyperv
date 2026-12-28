@@ -327,6 +327,7 @@ def surroundings(root, scratch, tools):
     env = {name: value for name, value in os.environ.items() if name.upper() in FROM_WINDOWS}
     paths = [str(tools), *(x for x in os.environ.get("PATH", "").split(os.pathsep) if x and readable(x))]
     env.update(PATH=os.pathsep.join(paths), PROJECT_ROOT=str(root), PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1", DOTNET_CLI_TELEMETRY_OPTOUT="1",
+               PSModulePath=str(Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/Modules"),
                NODE_OPTIONS="--preserve-symlinks --preserve-symlinks-main", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
                GIT_AUTHOR_NAME="Claude", GIT_AUTHOR_EMAIL="claude@localhost", GIT_COMMITTER_NAME="Claude", GIT_COMMITTER_EMAIL="claude@localhost",
                GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0="*", GIT_CONFIG_KEY_1="core.longpaths", GIT_CONFIG_VALUE_1="true")
@@ -337,8 +338,10 @@ def surroundings(root, scratch, tools):
 
 # The folders above the project stay closed. Windows PowerShell looks there first, so it gets a drive that begins at the project.
 # Its own commands for moving and removing look there again. For files of the project these do the same with .NET.
-POWERSHELL = r"""$null = New-PSDrive -Name Project -PSProvider FileSystem -Root $env:PROJECT_ROOT -Scope Global
-Set-Location -LiteralPath ('Project:\' + $env:PROJECT_INNER)
+POWERSHELL = r"""Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
+$null = New-PSDrive -Name Project -PSProvider FileSystem -Root $env:PROJECT_ROOT -Scope Global -ErrorAction Stop
+Set-Location -LiteralPath ('Project:\' + $env:PROJECT_INNER) -ErrorAction Stop
 function global:Get-CvmPlaces($Path, $LiteralPath) {
     foreach ($item in @($Path) + @($LiteralPath)) {
         if ($null -eq $item) { continue }

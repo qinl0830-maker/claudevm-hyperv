@@ -102,13 +102,14 @@ class DesktopIcon(unittest.TestCase):
             exe = Path(tmp) / "entry.exe"
             quiet = dict(capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
             made = subprocess.run([csc, "/nologo", "/platform:x64", "/target:exe", "/codepage:65001", "/main:ClaudeVM.Setup.DesktopEntryFixture",
+                                   "/win32manifest:" + str(APP / "desktop.manifest"),
                                    *("/reference:" + n + ".dll" for n in names), "/out:" + str(exe),
                                    *(SRC / n for n in build.INSTALLER), build.ROOT / "test_native/DesktopEntryFixture.cs"], cwd=tmp, **quiet)
             self.assertEqual(made.returncode, 0, made.stdout)
             home = Path(tmp) / "home"
             home.mkdir()
             done = subprocess.run([exe, home], timeout=30, **quiet)
-            report = done.stdout.decode("utf8", "replace")
+            report = (done.stdout + done.stderr).decode("utf8", "replace")
             self.assertEqual(done.returncode, 0, report)
             self.assertIn("PASS desktop entry", report)
 

@@ -41,7 +41,7 @@
 
 ## 开始使用
 
-**ClaudeVM 1.7 正式版**　[下载源码](https://github.com/qinl0830-maker/claudevm-hyperv/archive/refs/heads/main.zip) · [发行记录](https://github.com/qinl0830-maker/claudevm-hyperv/releases)
+ClaudeVM **1.7 正式版**　[下载源码](https://github.com/qinl0830-maker/claudevm-hyperv/archive/refs/heads/main.zip) · [发行记录](https://github.com/qinl0830-maker/claudevm-hyperv/releases)
 
 1. [检查电脑配置](docs/使用指南.md#部署前检查)。需要 Windows 10/11 专业版或企业版（x64），并启用 Hyper-V。
 2. 准备 Claude 账号、具有固定公网 IPv4 出口的 SOCKS5 代理，以及支持 TUN 的 VPN 或兼容的 HTTPS 订阅。
