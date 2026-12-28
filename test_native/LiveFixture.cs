@@ -178,10 +178,20 @@ namespace ClaudeVM {
    Check("最小化不使用空窗口的位置",NativeInput.Anchor(Size.Empty,Rectangle.Empty,desk,hit).IsEmpty);
    var oldLine=new Rectangle(200,400,1,40);
    Check("放大桌面中的旧行以本地点击位置为准",NativeInput.ClickAnchor(area,oldLine,desk,hit,oldLine).Contains(hit));
+   Check("点击底部输入框，正文光标抖动两个像素仍算旧位置",NativeInput.ClickAnchor(area,new Rectangle(202,398,1,40),desk,hit,oldLine).Contains(hit));
+   Check("重新聚焦后首次点击，旧位置在正文中间",NativeInput.ClickAnchor(area,oldLine,desk,hit,Rectangle.Empty).Contains(hit));
    Check("同一行右侧空白处点击按实际行末定位",NativeInput.ClickAnchor(area,oldLine,desk,new Point(510,209),oldLine).X==100);
    Check("新光标与点击不同也优先采用新光标",NativeInput.ClickAnchor(area,new Rectangle(302,200,1,40),desk,hit,oldLine).Location==new Point(151,100));
 
    int passed=ime.Passed;
+   Tell("body_jitter");
+   PostMessageW(ime.Window,0x201,(IntPtr)1,(IntPtr)((424<<16)|540));
+   PostMessageW(ime.Window,0x202,IntPtr.Zero,(IntPtr)((424<<16)|540));
+   bool probed=Until(1800,()=>Events("jitter_probe").Any()&&Field<Rectangle>(ime,"sourceCaret").X==102);
+   var aim=ime.Caret;
+   Console.WriteLine("INFO click "+hit+" effective "+aim+" measured="+probed);
+   Check("点击输入框后正文坐标持续抖动，系统拼音和候选位置仍在点击处",
+         probed&&aim.Contains(hit)&&ReportedPosition(aim)&&Texts().Count==0);
    Tell("late_click");PostMessageW(ime.Window,0x202,IntPtr.Zero,(IntPtr)((226<<16)|338));
    Check("空白处点击的首个回执滞后时，无须方向键也跟到行末",
       Until(2300,()=>Events("first_probe").Any()&&Math.Abs(ime.Caret.X-158)<=2)&&ime.Passed==passed);
