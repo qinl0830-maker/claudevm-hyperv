@@ -60,7 +60,7 @@ namespace ClaudeVM {
         }
         output.WriteLine(Json(new{ok=true}));continue;
        }
-       if(!Regex.IsMatch(Convert.ToString(req["op"]),"^(status|open|select|create|prepare|send|receive|sync|stop)$"))return;
+       if(!Regex.IsMatch(Convert.ToString(req["op"]),"^(status|open|select|create|prepare|send|receive|sync|stop|login|desktop-check|desktop-install|desktop-state)$"))return;
        if((string)req["op"]=="open"){
         approved=false;
         Worker(line,output);approved=lastAdmitted;
@@ -76,6 +76,23 @@ namespace ClaudeVM {
    var info=new ProcessStartInfo(@"@PYTHON@","-I -B -X utf8 \""+path+"\" "+args){WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true};
    info.EnvironmentVariables["TEMP"]=info.EnvironmentVariables["TMP"]=Files.Root+@"\tmp";
    return info;
+  }
+  // The list of folders belongs to places.py. It checks every folder itself and answers with the list or a plain reason.
+  internal static Dictionary<string,object> Places(string verb,string value){
+   var start=FileProcess("places.py",verb);
+   start.RedirectStandardInput=true;start.RedirectStandardOutput=true;start.StandardOutputEncoding=Utf;
+   using(var child=Process.Start(start)){
+    try{
+     // The path stays in this private pipe, off the command line.
+     var bytes=Utf.GetBytes(value);
+     child.StandardInput.BaseStream.Write(bytes,0,bytes.Length);child.StandardInput.Close();
+     var answer=child.StandardOutput.ReadToEndAsync();
+     if(!child.WaitForExit(30000)||child.ExitCode!=0)throw new IOException();
+     return Read(answer.Result);
+    }finally{
+     if(!child.HasExited){try{child.Kill();}catch{}}
+    }
+   }
   }
   [ThreadStatic]static bool lastAdmitted;
   static void Worker(string request,TextWriter output){

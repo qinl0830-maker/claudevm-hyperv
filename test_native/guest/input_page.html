@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>empty</title><div id=a contenteditable style="width:400px;height:60px;border:1px solid"></div><textarea id=b style="width:400px;height:60px"></textarea><input id=pw type=password>
+<script>a.focus();const esc=s=>btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+setInterval(()=>{document.title='T:'+esc(JSON.stringify({at:document.activeElement&&document.activeElement.id,a:a.innerText,b:b.value,pw:pw.value}))+'!'},30);
+// The page moves the focus by itself, as a dialog or a sign-in form would. The test uses function keys as switches.
+addEventListener('keydown',e=>{const n={F2:'a',F3:'b',F4:'pw'}[e.key];if(n){e.preventDefault();document.getElementById(n).focus()}if(e.key=='F7'){e.preventDefault();a.innerText='';b.value=pw.value=''}})</script>

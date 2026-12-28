@@ -9,7 +9,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0,str(Path(__file__).absolute().parent))
-from handoff import LIMIT, excluded, local, plain
+from handoff import LIMIT, barred, local, plain
 
 BUDGET = 256 * 1024 * 1024
 
@@ -21,13 +21,13 @@ def require(condition):
 
 def bundle(data,budget):
     header,pack = data.split(b"\n\n",1)
-    require(header.startswith(b"# v2 git bundle\n") and plain(header))
+    require(header.startswith(b"# v2 git bundle\n") and plain(header,"header.md"))
     require(pack[:8]==b"PACK\0\0\0\2" and hashlib.sha1(pack[:-20]).digest()==pack[-20:])
     stream = io.BytesIO(pack)
     stream.seek(8)
     count = int.from_bytes(stream.read(4),"big")
     require(0<count<=100000)
-    offsets,ids = {},{}
+    offsets,ids,named = {},{},{}
     for _ in range(count):
         start = stream.tell()
         byte = stream.read(1)[0];kind=(byte>>4)&7;size=byte&15;shift=4
@@ -79,19 +79,23 @@ def bundle(data,budget):
             while pos<len(raw):
                 stop=raw.index(0,pos)
                 mode,name=raw[pos:stop].split(b" ",1)
-                require(mode in (b"40000",b"100644",b"100755") and not excluded(name.decode()))
+                require(mode in (b"40000",b"100644",b"100755") and not barred(name.decode(),mode==b"40000"))
+                named.setdefault(bytes(raw[stop+1:stop+21]),set()).add(name.decode())
                 pos=stop+21
             require(pos==len(raw))
-        else:
-            require(plain(raw))
+        elif kind==1:
+            require(plain(raw,"commit.md"))
         label={1:b"commit",2:b"tree",3:b"blob"}[kind]
         digest=hashlib.sha1(label+b" "+str(len(raw)).encode()+b"\0"+raw).digest()
         offsets[start]=ids[digest]=(kind,raw)
+    # What a file is called says how its text is to be read, and the names may come after the contents.
+    for digest,(kind,raw) in ids.items():
+        require(kind!=3 or all(plain(raw,name) for name in named.get(digest,[""])))
     require(stream.tell()==len(pack)-20)
 
 
 def review(name,data,budget,depth=0):
-    require(depth<=5 and not excluded(name))
+    require(depth<=5 and not barred(name))
     budget[0]-=len(data);require(budget[0]>=0)
     if name.lower().endswith(".zip"):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -99,7 +103,7 @@ def review(name,data,budget,depth=0):
             require(not archive.comment and data[-22:-18]==b"PK\x05\x06")
             for entry in archive.infolist():
                 parts=entry.filename.rstrip("/").split("/")
-                require(not any(excluded(part) for part in parts) and not entry.comment and
+                require(not any(barred(part,True) for part in parts[:-1]) and not barred(parts[-1],entry.is_dir()) and not entry.comment and
                         not stat.S_ISLNK(entry.external_attr>>16) and not entry.flag_bits&1)
                 if not entry.is_dir():
                     require(entry.file_size<=min(BUDGET,budget[0]))
@@ -107,12 +111,12 @@ def review(name,data,budget,depth=0):
     elif name.lower().endswith(".bundle"):
         bundle(data,budget)
     else:
-        require(len(data)<=LIMIT and plain(data))
+        require(len(data)<=LIMIT and plain(data,name))
 
 
 def main():
     path=local(os.environ["CVM_REVIEW_FILE"])
-    require(not any(excluded(part) for part in path.parts[1:]))
+    require(not barred(path.name,path.is_dir()))
     if path.is_dir():
         return
     require(path.stat().st_size<=BUDGET)

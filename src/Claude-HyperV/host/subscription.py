@@ -52,7 +52,36 @@ def resolve(value):
     return addresses[0]
 
 
+class SubscriptionError(ValueError):
+    """Only a numeric reason crosses the local process boundary."""
+    def __init__(self, code):
+        super().__init__("subscription read failed")
+        self.code = code
+
+
 def download(url):
+    try:
+        return _download(url)
+    except SubscriptionError:
+        raise
+    except socket.gaierror:
+        raise SubscriptionError(5) from None
+    except TimeoutError:
+        raise SubscriptionError(7) from None
+    except ssl.SSLCertVerificationError:
+        raise SubscriptionError(8) from None
+    except ssl.SSLError:
+        raise SubscriptionError(9) from None
+    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError,
+            http.client.IncompleteRead, http.client.RemoteDisconnected):
+        raise SubscriptionError(10) from None
+    except (ValueError, TypeError, UnicodeError, http.client.InvalidURL):
+        raise SubscriptionError(4) from None
+    except (OSError, http.client.HTTPException):
+        raise SubscriptionError(2) from None
+
+
+def _download(url):
     word(url, 4096)
     origin = None
     for _ in range(4):
@@ -61,9 +90,14 @@ def download(url):
             raise ValueError("HTTPS subscription required")
         host, endpoint = hostname(u.hostname), port(u.port or 443)
         if origin is not None and origin != (host, endpoint):
-            raise ValueError("use final HTTPS subscription URL")
+            raise SubscriptionError(11)
         origin = (host, endpoint)
-        address = resolve(host)
+        try:
+            address = resolve(host)
+        except ValueError:
+            raise SubscriptionError(6) from None
+        except IndexError:
+            raise SubscriptionError(5) from None
         conn = http.client.HTTPSConnection(host, endpoint, timeout=8, context=ssl.create_default_context())
         conn._create_connection = lambda dest, timeout, source: socket.create_connection((address, endpoint), timeout)
         try:
@@ -74,14 +108,18 @@ def download(url):
                 url = urljoin(url, word(response.getheader("Location"), 4096))
                 continue
             if response.status != 200:
-                raise ValueError("subscription unavailable")
+                raise SubscriptionError({401: 12, 403: 12, 404: 13, 410: 13,
+                                         429: 14}.get(response.status, 15))
             result = response.read(LIMIT + 1)
             if len(result) > LIMIT:
-                raise ValueError("subscription too large")
+                raise SubscriptionError(16)
+            # A captive portal or account page is not an empty catalog.
+            if result[:256].lstrip().lower().startswith((b"<!doctype html", b"<html")):
+                raise SubscriptionError(18)
             return result
         finally:
             conn.close()
-    raise ValueError("too many redirects")
+    raise SubscriptionError(11)
 
 
 def unbase(text):

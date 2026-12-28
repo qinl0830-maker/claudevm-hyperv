@@ -4,7 +4,7 @@ $asm=[Reflection.Assembly]::LoadFrom((Join-Path $PWD.Path "ClaudeVM.exe"))
 $stream=$asm.GetManifestResourceStream("Desktop.xaml")
 try{$window=[Windows.Markup.XamlReader]::Load($stream)}finally{$stream.Dispose()}
 if($window -isnot [Windows.Window]){throw 'Desktop root must be Window'}
-foreach($name in 'Open','Stop','Send','Receive','Resolution','LoginControls','Profiles','Notice','Refresh'){
+foreach($name in 'Open','Stop','Send','Receive','Resolution','LoginControls','Profiles','Notice'){
  if(!$window.FindName($name)){throw "Missing control $name"}
 }
 $screen=$window.Content

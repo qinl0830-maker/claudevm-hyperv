@@ -46,7 +46,7 @@ function UI {$journal.Add('vmconnect')}
  try{$wait=$server.BeginWaitForConnection($null,$null);$client.Connect(2000);$server.EndWaitForConnection($wait);$null=$peer.Invoke($null,@($client.SafePipeHandle,[int]$PID,$false));$null=$peer.Invoke($null,@($server.SafePipeHandle,[int]$PID,$true));$denied=$false;try{$null=$peer.Invoke($null,@($server.SafePipeHandle,0,$true))}catch{$denied=$true};if(!$denied){throw 'Wrong PID admitted'}}finally{$client.Dispose();$server.Dispose()}
  $capture=[IO.StringWriter]::new();$worker=$kind.GetMethod('Worker',$flags);$worker.Invoke($null,@('{"op":"status"}',$capture));$result=$capture.ToString()|ConvertFrom-Json
  if(!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){if($result.ok -or $result.code -ne 'Access'){throw 'Non-admin bridge did not fail closed'}}elseif(!$result.ok){throw 'Admin status failed'}
- $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut("$Project\ClaudeVM.lnk");if($shortcut.TargetPath -ine "$Project\app\ClaudeVM.exe"){throw 'Wrong shortcut'}
+ $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut("$Project\..\ClaudeVM.lnk");if($shortcut.TargetPath -inotlike "*\view\ClaudeView.exe"){throw 'Wrong shortcut'}
  'PASS: real local pipe/process identity, packaged hidden worker, admin access barrier, shortcut target'
 }finally{
  $resolved=(Resolve-Path -LiteralPath $temp).Path;if((Split-Path -Parent $resolved) -eq "$Project\tmp" -and (Split-Path -Leaf $resolved) -cmatch '^desk-entry-[a-f0-9]{32}$'){Remove-Item -LiteralPath $resolved -Recurse -Force}

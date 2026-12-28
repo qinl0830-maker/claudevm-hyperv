@@ -8,6 +8,7 @@ import ssl
 import struct
 import stat
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -62,17 +63,17 @@ def route_to(cmd,ip):
     routes=json.loads(cmd("ip","-j","-4","route","get",ip,check=False) or "[]")
     return routes[0] if routes else {}
 
-def dot_handshake():
-    stage="ca-load"
+def dot_handshake(limit=5):
+    stage="ca-load";end=time.monotonic()+limit
     try:
         ctx=ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
         with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
             stage="tun-bind"
-            sock.settimeout(3)
+            sock.settimeout(limit)
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_BINDTODEVICE,TUN.encode()+b"\0")
             stage="tcp"
             sock.connect((UPSTREAM,853))
-            stage="tls"
+            stage="tls";sock.settimeout(max(.5,end-time.monotonic()))
             with ctx.wrap_socket(sock,server_hostname="cloudflare-dns.com"):
                 return "verified"
     except ssl.SSLCertVerificationError:return "certificate-rejected"

@@ -1,0 +1,95 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="ClaudeVM  ·  项目概况" Width="910" Height="618" MinWidth="736" MinHeight="475"
+ WindowStartupLocation="CenterScreen" FontFamily="Microsoft YaHei UI" FontSize="14" AllowDrop="True"
+ Foreground="#292721" Background="#F8F7F4" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Background" Value="White"/><Setter Property="BorderBrush" Value="#DAD7CF"/>
+   <Setter Property="Foreground" Value="#39332C"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Padding" Value="16,9"/><Setter Property="MinHeight" Value="36"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border Name="Surface" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="8">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#A84527"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#3C536A"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".77"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".45"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Note" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="#6D675D"/><Setter Property="FontSize" Value="13"/>
+   <Setter Property="TextTrimming" Value="CharacterEllipsis"/><Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+  <Style x:Key="Card" TargetType="Border">
+   <Setter Property="Background" Value="White"/><Setter Property="CornerRadius" Value="13"/>
+   <Setter Property="BorderBrush" Value="#E4E0D9"/><Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="Padding" Value="18,16"/>
+  </Style>
+ </Window.Resources>
+ <Grid Margin="28,23,28,18">
+  <Grid.RowDefinitions>
+   <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+   <RowDefinition/><RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <DockPanel Margin="0,0,0,18">
+   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+    <Button Name="Samples" Content="查看样本" Margin="0,0,10,0"/>
+    <Button Name="Open" Content="选择项目文件夹" Foreground="White" Background="#A64529" BorderBrush="#A64529"/>
+   </StackPanel>
+   <StackPanel>
+    <TextBlock FontSize="24" FontWeight="SemiBold" Text="项目概况"/>
+    <TextBlock Style="{StaticResource Note}" Margin="0,5,16,0" Text="拖入一个本地文件夹。仅在本机统计，不复制文件，不授权给 Claude。"/>
+   </StackPanel>
+  </DockPanel>
+  <Border Grid.Row="1" Padding="20,15" CornerRadius="13" BorderThickness="1" Background="#F4E8DC" BorderBrush="#EBD8C7">
+   <Grid>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <StackPanel VerticalAlignment="Center" Margin="0,0,20,0">
+     <TextBlock Name="Name" Text="正在载入…" TextTrimming="CharacterEllipsis" Foreground="#392921" FontSize="21" FontWeight="SemiBold"/>
+     <TextBlock Name="Kind" Style="{StaticResource Note}" Margin="0,6,0,0" Foreground="#73503B"/>
+    </StackPanel>
+    <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+     <TextBlock Name="Totals" HorizontalAlignment="Right" FontSize="18" FontWeight="SemiBold" Foreground="#513528"/>
+     <TextBlock Name="Bytes" HorizontalAlignment="Right" Style="{StaticResource Note}" Margin="0,6,0,0" Foreground="#73503B"/>
+    </StackPanel>
+   </Grid>
+  </Border>
+  <DockPanel Grid.Row="2" Margin="1,14,1,14">
+   <Button Name="Refresh" DockPanel.Dock="Right" Content="刷新" Padding="14,6" MinHeight="32"/>
+   <Button Name="Up" DockPanel.Dock="Left" Content="上一级" Padding="12,6" MinHeight="32" Margin="0,0,12,0"/>
+   <TextBlock Name="Location" VerticalAlignment="Center" Margin="0,0,8,0" TextTrimming="CharacterEllipsis"/>
+  </DockPanel>
+  <Grid Grid.Row="3" Name="Contents">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="0.76*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1.42*"/></Grid.ColumnDefinitions>
+   <Border Style="{StaticResource Card}">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Top" Name="DirectoryLabel" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,12" Text="子文件夹"/>
+     <ScrollViewer Name="Tree" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Name="Folders"/>
+     </ScrollViewer>
+    </DockPanel>
+   </Border>
+   <Border Grid.Column="2" Style="{StaticResource Card}">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Top" Name="TypeLabel" FontSize="15" FontWeight="SemiBold" Margin="0,0,0,12" Text="本层文件"/>
+     <Grid DockPanel.Dock="Top" Margin="0,0,16,6">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="66"/><ColumnDefinition Width="130"/></Grid.ColumnDefinitions>
+      <TextBlock Style="{StaticResource Note}" Text="文件类型"/>
+      <TextBlock Grid.Column="1" Style="{StaticResource Note}" Text="数量" HorizontalAlignment="Right"/>
+      <TextBlock Grid.Column="2" Style="{StaticResource Note}" Text="大小（字节）" HorizontalAlignment="Right"/>
+     </Grid>
+     <ScrollViewer Name="Groups" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Name="Types"/>
+     </ScrollViewer>
+    </DockPanel>
+   </Border>
+  </Grid>
+  <TextBlock Grid.Row="4" Name="Note" Style="{StaticResource Note}" Margin="1,14,0,0" TextWrapping="Wrap" LineHeight="20"
+    Text="统计本层可见的普通文件，跳过敏感项、链接和云端占位文件。"/>
+ </Grid>
+</Window>

@@ -42,17 +42,18 @@ class CandidateUI(TestCase):
     def test_helper_status_read_only(self):
         api = runpy.run_path(str(FILES/"first_run.py"))
         bundle = {name:b"fixture" for name,*_ in api["HELPERS"]}
-        status = api["helper_status"]
+        bundle["windows_files.py"] = b'KEY=bytes.fromhex("'+b"0"*64+b'")'
+        status = api["situation"]
         with tempfile.TemporaryDirectory(dir=BASE) as tmp, patch.dict(status.__globals__,unpack=lambda:bundle):
-            home=Path(tmp)
-            self.assertEqual(status(home).count("待补齐"),3)
+            home=Path(tmp).resolve()
+            self.assertIn("还没有接入",status(home)[0])
             self.assertFalse(list(home.iterdir()))
-            paths=api["plan"](home,bundle,set(bundle))
+            paths=api["helpers"].wanted(home,bundle,set(bundle),None)
             for path,data in paths.items():
                 path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_bytes(data)
-            self.assertEqual(status(home).count("已配置"),3)
-            first=next(iter(paths))
+            self.assertIn("已经是最新版",status(home)[0])
+            first=home/".local/share/cvm-hostfiles/ctrl_v.py"
             first.write_bytes(b"different")
-            self.assertEqual(status(home).count("存在冲突"),1)
+            self.assertEqual(status(home)[2],["ctrl_v.py"])
             self.assertEqual(first.read_bytes(),b"different")

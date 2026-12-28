@@ -20,9 +20,22 @@ namespace ClaudeVM {
   Size remoteSize;
   bool closing, sessionConnected, canEnlargeImage;
   int resizeAttempts;
+  // Notify the viewer's own helper to reconsider focus. No input, paths or data are sent.
+  static void NotifyPasteFocus(object sender,EventArgs args){
+   try{
+    using(var self=System.Diagnostics.Process.GetCurrentProcess())
+    using(var pulse=EventWaitHandle.OpenExisting(@"Local\CvmPasteFocus-"+self.Id,
+          System.Security.AccessControl.EventWaitHandleRights.Modify)){pulse.Set();}
+   }catch(WaitHandleCannotBeOpenedException){}
+    catch(UnauthorizedAccessException){}
+    catch(System.Security.SecurityException){}
+    catch(IOException){}
+  }
   internal SessionWindow(string mode){
+   Activated+=NotifyPasteFocus;
+   Deactivate+=NotifyPasteFocus;
    Text=DesktopTitle;StartPosition=FormStartPosition.CenterScreen;
-   Size size;switch(mode){case "1600x900":size=new Size(1600,900);break;case "1920x1080":size=new Size(1920,1080);break;case "1366x768":size=new Size(1366,768);break;case "fullscreen":size=Screen.PrimaryScreen.Bounds.Size;break;default:throw new InvalidDataException();}
+   Size size;switch(mode){case "auto":size=new Size((int)(Screen.PrimaryScreen.WorkingArea.Width*.86),(int)(Screen.PrimaryScreen.WorkingArea.Height*.86));break;case "1600x900":size=new Size(1600,900);break;case "1920x1080":size=new Size(1920,1080);break;case "1366x768":size=new Size(1366,768);break;case "fullscreen":size=Screen.PrimaryScreen.Bounds.Size;break;default:throw new InvalidDataException();}
    if(mode=="fullscreen"){FormBorderStyle=FormBorderStyle.None;WindowState=FormWindowState.Maximized;}
    var area=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(area.Width-30,size.Width),Math.Min(area.Height-66,size.Height));
    ((ISupportInitialize)client).BeginInit();client.Dock=DockStyle.Fill;Controls.Add(client);((ISupportInitialize)client).EndInit();

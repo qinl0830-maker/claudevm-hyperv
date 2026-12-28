@@ -26,15 +26,44 @@ function ProfileInfo($Name){
  $v|ConvertFrom-Json
 }
 function CallGuest($Role,$Op,[string[]]$ArgList=@()){
- $v=& $Python -B "$Root\host\pipe.py" $Role $Op @ArgList
+ # Only while a window opens there are lines before the answer: the line was silent and is being opened again.
+ $v=& $Python -B "$Root\host\pipe.py" $Role $Op @ArgList|ForEach-Object{
+  if($_ -ceq '{"line": "again"}'){Write-Stage "$Role is silent. Opening the line again."}
+  elseif($_ -ceq '{"line": "answers"}'){Write-Stage "$Role answers again."}
+  else{$_}
+ }
  if($LASTEXITCODE -ne 0){$reason=($v|ConvertFrom-Json).reason;throw "Guest operation failed: $Role/$Op ($reason)"}
  $v|ConvertFrom-Json
+}
+# A log from before 1.4.2 has no mark at its start, and Windows PowerShell then reads its Chinese text in the old code page.
+function Repair-StageLog([string]$Path){
+ if(![IO.File]::Exists($Path)){return}
+ $old=[IO.File]::ReadAllBytes($Path)
+ if(!$old.Length -or ($old.Length -ge 3 -and $old[0] -eq 0xEF -and $old[1] -eq 0xBB -and $old[2] -eq 0xBF)){return}
+ $temp="$Path.$([guid]::NewGuid().ToString('N')).part"
+ try{
+  [IO.File]::WriteAllText($temp,[Text.Encoding]::UTF8.GetString($old),[Text.Encoding]::UTF8)
+  [IO.File]::Copy($temp,$Path,$true)
+ }finally{[IO.File]::Delete($temp)}
 }
 function Write-Stage([string]$Message){
  $line="[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Message"
  Write-Host $line
- [IO.File]::AppendAllText("$Root\logs\deployment-progress.log",$line+[Environment]::NewLine)
+ $log="$Root\logs\deployment-progress.log"
+ # Looked at once per program. A log that cannot be repaired is no reason to stop.
+ if(!$script:stageLog){$script:stageLog=$true;try{Repair-StageLog $log}catch{}}
+ [IO.File]::AppendAllText($log,$line+[Environment]::NewLine,[Text.Encoding]::UTF8)
 }
+# For the window of the first setup: which of its six steps, what is going on, how far (0 to 1, or unknown). Nothing depends on it.
+function Set-SetupProgress([int]$Step,[string]$Text,[string]$Detail='',[double]$Part=-1){
+ if($env:CVM_SETUP_WINDOW -ne '1'){return}
+ try{
+  $row=[ordered]@{step=$Step;text=$Text;detail=$Detail;part=[Math]::Round($Part,3)}|ConvertTo-Json -Compress
+  [IO.File]::WriteAllText("$Root\state\setup.progress",$row,[Text.UTF8Encoding]::new($false))
+ }catch{}
+}
+# Called only where stopping leaves everything in order: while something is waited for, and between two steps.
+function Test-SetupStop {if($env:CVM_SETUP_WINDOW -eq '1' -and [IO.File]::Exists("$Root\state\setup.stop")){throw 'setup-stopped'}}
 function Show-GatewayDiagnostics {
  $g=ScopedVM GW
  $firmware=Get-VMFirmware -VM $g
@@ -47,13 +76,21 @@ function Show-GatewayDiagnostics {
   if($LASTEXITCODE -eq 0){Write-Stage "GW disk evidence: $diag"}else{Write-Stage 'GW disk evidence unavailable; inspect the new GW console.'}
  }
 }
-function WaitGuest($Role,[int]$Seconds){
+function WaitGuest($Role,[int]$Seconds,[switch]$AlreadyUp){
+ # Only the authenticated view worker sets this for an open. Keep the first
+ # boot-menu-sized interval, and a full interval after every three quick polls.
+ $daily=($env:CVM_VIEW_OPEN_PID -ceq [string]$PID -and $StageSink)
+ $poll=0
  $expected=if($Role -eq 'GW'){'gateway'}else{'workstation'}
  $timer=[Diagnostics.Stopwatch]::StartNew();$next=0;$lastStage=''
  Write-Stage "$Role waiting for $expected via COM1 (limit $Seconds seconds)."
+ if($Role -eq 'GW'){Set-SetupProgress 1 '网关正在启动。' '第一次启动要装好它自己的程序，可能需要几分钟。'}
+ else{Set-SetupProgress 3 '安全工作机正在第一次启动。' '它只能从已经核对过的固定出口上网。'}
  do {
+  Test-SetupStop
   try {
-   $r=CallGuest $Role ping
+   $quick=$daily -and ($AlreadyUp -or $timer.Elapsed.TotalSeconds -ge 10) -and ($poll % 4 -ne 3)
+   if($quick){$r=CallGuest $Role ping @('ready')}else{$r=CallGuest $Role ping}
    if($r.ok -and $r.role -ceq $expected -and (($Role -eq 'GW' -and $r.workerRevision -eq 7) -or ($Role -eq 'WS' -and $r.wsRevision -eq 1))){
     if($Role -eq 'GW' -and (Test-Path -LiteralPath "$Root\state\GW.bootstrap-timeout")){Remove-Item -LiteralPath "$Root\state\GW.bootstrap-timeout"}
     if($Role -eq 'WS'){foreach($phase in @($r.bootStages)){if($phase -in @('ws-cloud-init','ws-media','ws-agent')){Write-Stage "WS CVMBOOT stage=$phase"}}}
@@ -69,7 +106,12 @@ function WaitGuest($Role,[int]$Seconds){
    $next=$timer.Elapsed.TotalSeconds+15
   }
   if($failed -or $reason -like '*access denied*' -or $reason -eq 'wrong agent identity'){break}
-  if($timer.Elapsed.TotalSeconds -lt $Seconds){Start-Sleep 2}
+  if($timer.Elapsed.TotalSeconds -lt $Seconds){
+   if($daily -and ($AlreadyUp -or $timer.Elapsed.TotalSeconds -ge 10)){
+    if($quick){$poll++}else{$poll=0}
+    Start-Sleep -Milliseconds 300
+   }else{Start-Sleep 2}
+  }
  }while($timer.Elapsed.TotalSeconds -lt $Seconds)
  if($Role -eq 'GW'){
   try {
@@ -94,7 +136,7 @@ function AssertTopology([switch]$DetachedWorkstation) {
  if($ga.Count -ne 2 -or !($ga|Where-Object {$_.Name -eq 'LAN' -and $_.MacAddress -eq '02CA1D000002' -and $_.SwitchName -eq $Inside}) -or !($ga|Where-Object {$_.Name -eq 'WAN' -and $_.MacAddress -eq '02CA1D000001' -and (!$_.SwitchName -or $_.SwitchName -eq $Outside)})){throw 'Gateway isolation mismatch'}
  foreach($v in @($work,$gate)){if($v.AutomaticStartAction -ne 'Nothing' -or $v.CheckpointType -ne 'Disabled'){throw 'Unsafe automatic start or checkpoint setting'}}
 }
-function Set-ProjectVMPower($Role,[ValidateSet('Saved','Paused','Running')]$From){
+function Set-ProjectVMPower($Role,[ValidateSet('Saved','Paused','Running')]$From,[int]$Seconds=120){
  $vm=ScopedVM $Role
  if($vm.State -ne $From){throw 'vm-state changed'}
  $target=if($From -eq 'Running'){'Off'}else{'Running'}
@@ -104,7 +146,7 @@ function Set-ProjectVMPower($Role,[ValidateSet('Saved','Paused','Running')]$From
   'Running' {Stop-VM -VM $vm -AsJob -Confirm:$false -ErrorAction Stop}
  }
  try{
-  if(!(Wait-Job -Job $job -Timeout 120) -or $job.State -ne 'Completed'){throw 'vm-state transition incomplete'}
+  if(!(Wait-Job -Job $job -Timeout $Seconds) -or $job.State -ne 'Completed'){throw 'vm-state transition incomplete'}
   Receive-Job -Job $job -ErrorAction Stop|Out-Null
   if((ScopedVM $Role).State -ne $target){throw 'vm-state transition incomplete'}
  }finally{if($job.State -in @('Completed','Failed','Stopped')){Remove-Job -Job $job -ErrorAction SilentlyContinue}}
@@ -127,7 +169,7 @@ function ProbeGate($Expected){
  if($r.ipv4 -isnot [string] -or $r.ipv4 -cne $Expected){throw 'Gate: exit differs from selected profile'}
  $r
 }
-function OpenGate($Name,[switch]$DetachedWorkstation,[ValidateSet('Saved','Paused')]$DormantState) {
+function OpenGate($Name,[switch]$DetachedWorkstation,[ValidateSet('Saved','Paused')]$DormantState,[switch]$PrebootDesktop) {
  $p=ProfileInfo $Name
  AssertTopology -DetachedWorkstation:$DetachedWorkstation
  $w=ScopedVM WS
@@ -144,12 +186,19 @@ function OpenGate($Name,[switch]$DetachedWorkstation,[ValidateSet('Saved','Pause
   Set-ProjectVMPower GW ([string]$g.State)
  }elseif($g.State -ne 'Running'){throw 'Gateway state unsupported'}
  $agentReady=$false
+ # A gateway that was on already has booted long ago. If it is silent at a daily start, waiting twelve minutes does not help:
+ # the window then says so and offers to restart it. The first installation and a gateway that is just booting keep their time.
+ $patience=if($StageSink -and [string]$g.State -eq 'Running'){120}else{720}
  try {
-  WaitGuest GW 720
+  WaitGuest GW $patience -AlreadyUp:($g.State -eq 'Running' -and $g.Uptime -is [timespan] -and $g.Uptime.TotalSeconds -ge 30)
   $agentReady=$true
   Write-Stage 'Sealing guest networking and installing the single-entry uplink ACL.'
+  Set-SetupProgress 2 '正在连接你的固定线路。' '网关只放行这一条线路，其他出口全部挡住。'
   CallGuest GW seal|Out-Null
   if($p.firstHopIPv4 -ne '172.29.251.1' -or $p.mode -notin @('vpn','subscription')){throw 'Invalid network profile'}
+  # Only the installed desktop can boot early. The gateway is sealed and
+  # its WAN still detached. WS must lose its only link before power-on.
+  if($PrebootDesktop){Start-IsolatedDesktop}
   . "$PSScriptRoot\GuidedRelay.ps1"
   Start-GuidedRelay $Name $p
   $wan=Get-VMNetworkAdapter -VM $g -Name WAN
@@ -159,6 +208,7 @@ function OpenGate($Name,[switch]$DetachedWorkstation,[ValidateSet('Saved','Pause
   Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $wan -Direction Outbound -Action Allow -RemoteIPAddress "$($p.firstHopIPv4)/32" -RemotePort $p.firstHopPort -Protocol UDP -Weight 100
   Connect-VMNetworkAdapter -VMNetworkAdapter $wan -SwitchName $Outside
   Write-Stage 'Starting the gateway tunnel, then checking IPv4, IPv6, firewall and DNS.'
+  Set-SetupProgress 2 '正在核对出口 IP、IPv6、防火墙和 DNS。' '全部通过之前，安全工作机一直断网。'
   CallGuest GW arm @($Name)|Out-Null
   $until=(Get-Date).AddSeconds(65)
   $previousReason=''
@@ -211,6 +261,7 @@ function LaunchChecked($Name){
  $vm=ScopedVM WS
  if($vm.State -ne 'Off'){throw 'Workstation state changed'}
  Write-Stage 'Gateway checks passed. Starting the project workstation.'
+ Set-SetupProgress 3 '固定出口核对通过，正在启动安全工作机。'
  Start-VM -VM $vm|Out-Null
  $result
 }

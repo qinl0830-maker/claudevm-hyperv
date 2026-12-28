@@ -44,10 +44,45 @@ from dev import review
 assert Path(review.__file__).resolve() == bridge / "dev/review.py"
 assert workbench.sha(review.DIALOG).upper() == review.EXPECTED
 print("Workbench review dialog and installed digest verified")
+import review_local, review_batches, component_status, copy_desk
+assert workbench.sha(bridge/"CopyDesk.exe").upper()==copy_desk.DIALOG_SHA256
+import owner_desk
+assert workbench.sha(bridge/"AccessDesk.exe").upper()==owner_desk.WINDOW_SHA256
+entry_lines=(bridge/"original/entry-check.txt").read_text("utf-8-sig").splitlines()
+entries={p:sha for sha,p in (line.split("\t") for line in entry_lines)}
+assert len(entries)==len(entry_lines)
+for key in ("CopyDesk.exe","copy_desk.py","AccessDesk.exe","owner_desk.py","multi_edit.py","review_batches.py","BatchWindow.exe","places.py","changes.py","copies.py","files.py","review/ReviewWindow.exe"):
+    assert entries[str((bridge/key).relative_to(root))]==workbench.sha(bridge/key).upper()
+assert workbench.sha(bridge/"view/paste_host.py").upper() in (bridge/"view/Desktop.cs").read_text("utf-8-sig")
+print("Verified file desk, review and attachment entry bindings")
+assert workbench.sha(bridge/"BatchWindow.exe").upper()==review_local.EXPECTED
+assert workbench.sha(bridge/"review/ReviewWindow.exe").upper()==review_local.WINDOW
+assert not review_local.demo_available()
+assert component_status.snapshot()["guest_version"] is None
+def propose(file, old, new):
+    info=op("read_file",path=file)
+    return dict(path=file,old=old,new=new,expected=info["sha256"])
+edits=[propose(path,"初稿","核对稿")]
+reviewed=op("review_changes",action="preview",project=name,edits=edits)
+assert op("read_file",path=path)==first
+assert reviewed["state"]=="ready" and reviewed["files"][0]["before"]=="初稿"
+bid=reviewed["batch_id"]
+try:
+    op("write_file",path=path,text="不能写回",expected=first["sha256"])
+except ValueError as e:
+    assert "审阅" in str(e)
+else:
+    raise AssertionError("direct write bypassed active preview")
+applied=review_batches.local(bid,reviewed["revision"],"apply",[0])
+assert op("read_file",path=path)["text"]=="核对稿"
+assert review_batches.local(bid,applied["revision"],"undo")["state"]=="restored"
+assert op("read_file",path=path)==first
+print("Verified installed review UI, real preview, write exclusion, selective save and undo")
 import runpy
 bundle=runpy.run_path(str(root/"首次接入/connect.py"))["unpack"]()
-assert set(bundle)=={"windows_files.py","paste_guest.py","ctrl_v.py","claude_window.py"}
+assert set(bundle)=={"windows_files.py","paste_guest.py","ctrl_v.py","claude_window.py","native_ime.py","toolbox.py","workroom.py","helpers.py"}
 assert (bridge/"pair.bin").read_bytes().hex().encode() in bundle["windows_files.py"]
+assert b"review_changes" in bundle["windows_files.py"] and b"request_id" in bundle["windows_files.py"]
 assert b"@fetch" in bundle["windows_files.py"] and b"PAIR_KEY" not in bundle["windows_files.py"]
 profile = route.create(dict(mode="vpn", address="1.1.1.1", port=1080,
                             expected="8.8.8.8", username="test", password="test", vpnGuid=str(uuid4())))
@@ -79,7 +114,21 @@ with TemporaryDirectory(dir=root.parent / "temp") as tmp:
     assert len(attempts) == 2 and ps._load_state(state) == {"step": 2}
     assert not (state / "state.tmp").exists()
     folder = files.PROJECTS / name
+    import grants
     (folder / ".env").write_text("private")
+    receipt = (bridge/"original/entry-check.txt").read_text("utf8")
+    for item in ("project_profile.py","project_shell.py","paste_host.py","ctrl_v.py"):
+        assert item in receipt
+    token = grants.record(folder)
+    grants.select_current(folder,token,None,True)
+    try:
+        info = op("project_command",action="inspect",extension="txt")
+        assert info["selection"]=="current" and info["project"]==name
+        assert info["files"]["count"]==1 and info["files"]["bytes"]==(folder/"示例.txt").stat().st_size
+        assert not info["download_allowed"] and not info["host_requests"]
+        print("Verified read-only project selection and count in staged runtime")
+    finally:
+        grants.select_current(folder,token,token.stem,False)
     (folder / "unused.bin").write_bytes(b"sample")
     summary = ps._snapshot(folder, temp / "snapshot")
     assert summary["files"] == 1 and summary["skipped"] == 2

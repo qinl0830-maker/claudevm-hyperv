@@ -2,14 +2,86 @@
 
 构建目标为 Windows x64。本地编译依赖 .NET Framework 4.x 的 x64 C# 编译器、WPF 和 Hyper-V 管理组件。使用普通用户权限，在本地固定磁盘上准备三个互相独立的目录，分别存放 Git 仓库、依赖输入和构建输出。输出目录必须尚未创建。
 
-本候选源码已包含[工作台审批组件](ACCEPTANCE.md#工作台审批)。请从零构建，旧安装包不会随源码更新。编译检查不代表双机部署或实际发布已验证。
+当前源码已包含[工作台审批组件](ACCEPTANCE.md#工作台审批)。请从零构建，旧安装包不会随源码更新。编译检查不代表双机部署或实际发布已验证。
+
+## 安装前检查和离线体验
+
+先决定要检查 Windows 条件，还是体验文件审阅。两种方式都不需要创建虚拟机。所有示例在源码目录中运行，输出目录要使用新的路径。
+
+**只检查环境**　无需下载虚拟机镜像。在有 Python 3.13 和 .NET Framework 编译器的 Windows x64 上运行
+
+```powershell
+python -B build.py --preflight-only ..\check
+& '..\check\ClaudeVM-Check.exe'
+```
+
+小程序检查本机虚拟化、内存、处理器、Hyper-V 组件、服务与磁盘，列出沙盒入口和静态出口要求。它不设置线路，不校验外部 IP 或 DNS。磁盘为估算值，完整安装器会从包内清单计算实际展开空间。
+
+**只试文件审阅和项目概况**　先安装下节的样本生成依赖，按照第 2 节准备独立的 `inputs\tools\setup-python`，并将同架构的 lxml 和 Pillow 安装到 `inputs\tools\py`。无需 Debian、Ubuntu、Claude 软件包或中继程序。
+
+```powershell
+python -B build_trial.py ..\inputs ..\trial
+& '..\trial\离线审阅\开始审阅.exe' --verify
+& '..\trial\离线审阅\开始审阅.exe'
+& '..\trial\离线审阅\文件工作台.exe' --project
+```
+
+保留完整「离线审阅」目录。「开始审阅」初次运行会创建三份独立样本。「文件工作台」可直接拖入自己的文件并导出副本。查看[操作范围及恢复方法](docs/review.md)。不要用个人项目替换样本目录。体验程序仅用于本地验证。
+
+**离线窗口验收**　准备好轻量版构建依赖后，在有写入权限的源码父目录中预留约 100 MiB 临时空间。以普通用户在源码目录执行
+
+```powershell
+python -B verify_native.py ..\inputs
+```
+
+脚本重新构建临时轻量包，核对两个启动器，依次测试开始页、项目概况与目录边界、连接状态摘要、附件面板、文件工作台、勾选写回与撤销、同一文件多处预览。窗口在测试进程内运行，使用生成的文档和模拟附件接收端，不读取个人项目、Claude 会话或系统剪贴板。成功时最后一行以 `PASS built trial` 开头。
+
+**生成开始页**　将下面的输出目录换成新的本地目录。把「离线审阅」复制为「文件工作台」。轻量版不需要安装介质。如要显示完整安装入口，先完成第 4 节，并将自己的完整安装包放在 `..\desktop\安装程序\ClaudeVM-Setup.exe`，再编译开始页。
+
+```powershell
+New-Item -ItemType Directory -Path ..\desktop
+Copy-Item -LiteralPath '..\trial\离线审阅' -Destination '..\desktop\文件工作台' -Recurse
+python -B build_home.py ..\desktop
+$entry = Start-Process -FilePath '..\desktop\ClaudeVM.exe' -ArgumentList '--verify' -PassThru -Wait -WindowStyle Hidden
+if ($entry.ExitCode -ne 0) { throw '开始页组件核对失败' }
+```
+
+开始页在本地核对所选程序的 SHA-256。补装或替换程序后，请在新目录重新生成开始页。此校验不能替代发布者签名。安装前检查工具和完整安装程序支持 `--report`，通过标准输出返回固定字段。可传入一个待选安装路径，返回值 0 表示已检查的必需项通过，3 表示条件不足。未传目录时不检查磁盘空间，公网和 DNS 始终列为未测。图形程序建议以等待进程结束并读取退出码的方式调用。
+
+**复核审阅步骤**　以下命令在生成的临时副本上测试两种操作方式，无需启动虚拟机。`single` 使用逐处定位，`all` 使用多处选择。两条命令运行当前源码。历史计时使用了各自独立版本，见[对照记录](docs/compare.md)。
+
+```powershell
+python -B compare_review.py samples ..\review-samples
+python -B compare_review.py single ..\review-samples
+python -B compare_review.py all ..\review-samples
+```
+
+## 只构建更新包
+
+本次更新包附带 Claude Desktop 20.3155.1 离线盘。构建使用离线工具的 Python、pycdlib、PGPy 和经过核验的 inputs/media/claude-apt 目录，无需两台虚拟机的基础镜像。运行工具套件的 run.py update 时自动使用同一套件的 inputs。单独运行时显式提供输入路径。
+
+```powershell
+python -I -B -X utf8 build.py --update-only ..\inputs ..\update
+```
+
+生成 ClaudeVM-Update.exe 和 SHA256.txt。两个构建入口都先核验发布签名、索引有效期、软件包版本和摘要。更新包的 Claude-HyperV/ClaudeDesktop.iso 仅含两份维护脚本和五份官方签名材料及安装文件，不含自动启动项。升级基准版本时，一并更新 client_media.py 中的固定版本和五个摘要，重新核查签名和包清单。旧签名索引过期后停止构建。
+
+复用项目自带的 [pycdlib](https://github.com/clalancette/pycdlib)（LGPL-2.1）和 [PGPy](https://github.com/SecurityInnovation/PGPy)（BSD-3-Clause），没有新增运行时依赖。pycdlib 仍有[新版本发布](https://pypi.org/project/pycdlib/)，[PGPy 最近的稳定版](https://pypi.org/project/PGPy/)发布时间较早。工作机维护时还会用系统 gpgv 对原始签名重新核验。[官方 Linux 客户端说明](https://code.claude.com/docs/en/desktop-linux)列出支持的平台和安装方式。
+
+使用以下命令在新目录演练升级和回退。
+
+```powershell
+python -B test_native\install_lab.py <1.1 源码目录> ..\update ..\update-lab
+```
+
+多会话排队和并行的测试是 `test_native/queue_lanes.py`，只能在 Linux 上运行，用法写在文件开头。
 
 ## 1. 运行离线单元测试
 
 在仓库根目录使用 64 位 Python 3.13 运行以下命令。安装依赖需要联网，测试本身不建立网络连接。
 
 ```powershell
-python -m pip install PyYAML cryptography psutil lxml Pillow
+python -m pip install PyYAML cryptography psutil lxml Pillow python-docx python-pptx XlsxWriter
 python -B -m unittest discover -v
 python -B src/Claude-HostFiles/view/test_view.py
 ```
@@ -20,6 +92,7 @@ python -B src/Claude-HostFiles/view/test_view.py
 .\test_guard.ps1
 .\test_watch_loop.ps1
 .\test_guard_wire.ps1
+.\test_update.ps1
 ```
 
 测试使用模拟出口、模拟 DNS 和模拟防火墙结果。测试地址只用于本地比较，不能作为实际出口配置。GitHub Actions 下载工具与依赖需要网络，工作流只运行源码检查，不构建或发布安装包。
@@ -56,6 +129,7 @@ python -B build.py ..\inputs ..\compile-check --compile-only
 | `ws-ubuntu-noble.img` | [Ubuntu 24.04 amd64 官方云镜像](https://cloud-images.ubuntu.com/releases/noble/release/)，原文件 ubuntu-24.04-server-cloudimg-amd64.img |
 | `ubuntu-sums`、`ubuntu-sums.gpg`、`ubuntu-cloud-signing.asc` | 同一批次的 SHA256SUMS、SHA256SUMS.gpg 和 Ubuntu 云镜像签名公钥。指纹与签名检查见 [ws_media.py](src/Claude-HyperV/host/ws_media.py) |
 | `mozilla-desktop-signing.asc` | [Mozilla APT 签名公钥](https://packages.mozilla.org/apt/repo-signing-key.gpg)，校验指纹后使用 |
+| `ws-packages/` | 工作机桌面用的 Ubuntu 和 Mozilla 官方软件包，以及它们的签名目录和公钥，见[工作机软件包](#工作机软件包) |
 | `ws-exfat-fuse.deb` | Ubuntu Noble amd64 的 exfat-fuse 包。固定摘要见 [session_media.py](src/Claude-HyperV/host/session_media.py) |
 | `claude-apt/` | 通过有权使用的 [Claude 桌面软件源](https://downloads.claude.ai/claude-desktop/apt/stable/) 获取 key.asc、Release、Release.gpg、未压缩的 main/binary-amd64/Packages 和对应的 claude-desktop.deb。五个文件平铺在该目录。构建时校验公钥指纹、Release 签名、索引摘要及包摘要 |
 
@@ -74,6 +148,40 @@ Copy-Item "$cache\main\binary-amd64\Packages.xz" ..\inputs\tmp\Packages.xz
 python -B ..\inputs\host\repo.py
 ```
 
+### 工作机软件包
+
+首次安装光盘自带桌面要用的软件包，444 个，约 389 MB。文件不进 Git，[ws-packages.txt](ws-packages.txt) 固定每个包的版本、大小、SHA-256 和来源地址。
+
+| 位置 | 内容 |
+| --- | --- |
+| `ws-packages/files/` | 软件包，文件名和 apt 缓存里的一样 |
+| `ws-packages/lists/` | 下载当天 Ubuntu 和 Mozilla 的签名目录，只有 main 和 universe |
+| `ws-packages/keys/` | 两把公钥。Ubuntu 软件源的 2018 年公钥取自已核验云镜像里的 `/usr/share/keyrings/ubuntu-archive-keyring.gpg`，去掉了 gpg 的信任记录。指纹固定在 [ws_packages.py](src/Claude-HyperV/host/ws_packages.py) |
+
+构建时核对目录的签名和摘要，再逐个核对文件。多一个、少一个或内容不符都会停止。这一步不联网。工作机安装时还会用当天的签名目录再核对一遍，见 [first_packages.py](src/Claude-HyperV/workstation/first_packages.py)。
+
+更新到当天的版本。此操作会联网，只下载有变化的包：
+
+```powershell
+python -B src/Claude-HyperV/host/ws_packages.py --refresh ws-packages.txt ..\inputs\media\ws-packages
+```
+
+更新后，用真正的 apt 核对名单有没有多余或缺少。先在 Windows 上取出云镜像里已经装好的软件清单：
+
+```powershell
+python -B ws_closure.py --image ..\inputs ..\image-status.txt
+```
+
+再在 Ubuntu 24.04 上模拟安装，不会真的安装。有差别时，按提示增减 ws-packages.txt 里的名字，然后重新更新一次：
+
+```bash
+python3 -B ws_closure.py image-status.txt inputs/media/ws-packages inputs/media/claude-apt/claude-desktop.deb
+```
+
+更新包不含这些软件包。
+
+1.4.5 自带的 Claude 是官方稳定版 20.3155.1。换成更新的版本时，从官方 `stable` 目录取回 `Release`、`Release.gpg`、`Packages` 和对应的软件包，构建时会用固定指纹的公钥重新验签并核对 SHA-256。
+
 ## 4. 构建安装包
 
 ```powershell
@@ -81,9 +189,9 @@ python -B build.py ..\inputs ..\local-build
 Get-FileHash ..\local-build\ClaudeVM-Setup.exe -Algorithm SHA256
 ```
 
-构建脚本在新目录中重建两套系统介质，按 [sources.txt](sources.txt) 选取源文件，写入 SHA-256 清单并执行安装程序的 `--verify`。成功时输出 `Verified` 和 `SHA256.txt`。安装包完整性校验不能替代开发者签名，也不能证明虚拟机已经部署成功。安装程序包含第三方依赖，仅供本地验证。公开仓库只提交原创源码、图标、测试与文档。
+构建脚本在新目录中重建两套系统介质，按 [sources.txt](sources.txt) 选取源文件，写入 SHA-256 清单并执行安装程序的 `--verify`。成功时输出 `Verified` 和 `SHA256.txt`。展开后的大小会和 [Wizard.cs](src/Wizard.cs) 里检查工具的估算值核对，不够或多报半个 GiB 以上时停止，改掉估算值再构建。安装包完整性校验不能替代开发者签名，也不能证明虚拟机已经部署成功。安装程序包含第三方依赖，仅供本地验证。公开仓库只提交原创源码、图标、测试与文档。
 
-安装包还支持 `--preflight`，返回 0 表示主机通过 x64、.NET 编译器、Hyper-V 管理组件和 vmms 服务检查，3 表示未通过。此检查不创建虚拟机，不验证具体网络。向导会分别显示命令行入口、经典兼容模式或缺少沙盒组件。
+安装程序和独立检查工具都支持 `--preflight`，返回 0 表示通过本机条件检查，3 表示未通过。附加一个本机目标路径可同时检查空目录和磁盘空间。此检查不创建虚拟机，不验证具体网络。向导会分别显示命令行入口、经典兼容模式或缺少沙盒组件。
 
 ## 5. 在独立机器上验收
 
@@ -91,7 +199,8 @@ Get-FileHash ..\local-build\ClaudeVM-Setup.exe -Algorithm SHA256
 2. 使用合法有效的独立测试线路，先确认两个检测点均匹配，再检查工作机网络与 DNS。使用错误的预期地址时，工作机应无法通过校验。
 3. 测试隧道中断、DNS 故障、出口变化和恢复。观察是否撤销转发权限，避免把模拟测试结果当作实网证据。
 4. 手动配对后，在 Projects 内用样本验证创建、搜索、读写、编辑与恢复。检查安装目录外路径被拒绝。测试文本、截图、图片和 PDF 的粘贴预览。
-5. 在管理工作台安全关机，确认两台虚拟机停止。重启后复测独立窗口和线路校验。
+5. 点「菜单 → 安全关机」，确认两台虚拟机停止。重启后复测独立窗口和线路校验。
+6. 最后运行「卸载 ClaudeVM」，确认两台虚拟机、虚拟交换机和防火墙规则都已删除，Projects 按勾选保留。
 
 ## 提交前检查
 

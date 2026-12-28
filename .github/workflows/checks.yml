@@ -5,7 +5,7 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
       PYTHONIOENCODING: utf-8
     steps:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - run: python -m pip install PyYAML cryptography psutil lxml Pillow
+      - run: python -m pip install PyYAML cryptography psutil lxml Pillow python-docx python-pptx XlsxWriter openpyxl pypdf pycdlib python-debian PGPy standard-imghdr
       - run: python -B -m unittest discover -v
       - run: python -B src/Claude-HostFiles/view/test_view.py
       - name: Offline network checks on PowerShell 7
@@ -24,12 +24,14 @@ jobs:
           .\test_guard.ps1
           .\test_watch_loop.ps1
           .\test_guard_wire.ps1
+          .\test_update.ps1
       - name: Offline network checks on Windows PowerShell
         shell: powershell
         run: |
           .\test_guard.ps1
           .\test_watch_loop.ps1
           .\test_guard_wire.ps1
+          .\test_update.ps1
       - name: Parse PowerShell scripts without running them
         shell: pwsh
         run: |

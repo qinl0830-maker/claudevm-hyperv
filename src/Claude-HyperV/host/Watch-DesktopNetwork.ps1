@@ -15,14 +15,16 @@ try{
  $file="$Root\profiles\$ProfileName.json"
  if((Get-FileHash -LiteralPath $file).Hash -cne $ProfileHash){return}
  $metadata=[IO.File]::ReadAllText($file)|ConvertFrom-Json
- $guided=if($metadata.transport -ceq 'guided-route-v1'){$metadata|Select-Object mode,vpnGuid,socksIPv4,expectedIPv4}
- $previous=''
+ $guided=if($metadata.transport -ceq 'guided-route-v1'){$metadata|Select-Object mode,socksIPv4,expectedIPv4}
+ $previous='';$late=$false
  do{
   if($owner.HasExited){break}
   $lock=$null
   try{
    try{$lock=LockProject}catch [IO.IOException]{continue}
-   $state=Update-DesktopNetworkWatch $ProfileName $ProfileHash $MachineId $owner $guided
+   $state=Update-DesktopNetworkWatch $ProfileName $ProfileHash $MachineId $owner $guided $late
+   # A line that only answered late is asked again soon.
+   $late=$state -ceq 'waiting'
   }catch{
    $state='manual-check-required'
    $m=$_.Exception.Message
@@ -34,5 +36,5 @@ try{
    $previous=$state
   }
   if($state -in @('ended','manual-check-required')){break}
- }while(!$owner.WaitForExit(12000))
+ }while(!(Wait-NextLook $owner $(if($late){5000}else{12000})))
 }finally{if($owns){$single.ReleaseMutex()};$single.Dispose();$owner.Dispose()}

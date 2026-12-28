@@ -44,9 +44,9 @@ internal sealed class ClipboardRecovery {
         return IntPtr.Zero;
     }
     static bool Text(int pid) {
+        // Match the host route. Mixed Office data remains on the native text path.
         return IsClipboardFormatAvailable(13) && !IsClipboardFormatAvailable(15)
-            && !IsClipboardFormatAvailable(2) && !IsClipboardFormatAvailable(8)
-            && !IsClipboardFormatAvailable(17) && Pid(GetClipboardOwner())!=pid;
+            && Pid(GetClipboardOwner())!=pid;
     }
     // One bounded retry for each return to the desktop. Never synthesize paste or keys.
     internal sealed class Policy {
@@ -57,7 +57,9 @@ internal sealed class ClipboardRecovery {
         internal bool Tick(uint current,bool focused,bool text,bool busy,long now) {
             if(current!=seq) {
                 seq=current;armed=false;attempts=0;
-                if(!focused && current!=0)armed=true;
+                // A fast copy and Alt+Tab can both happen between two focus samples.
+                // Keep one bounded notification, never read data or inject keys here.
+                if(current!=0 && (!focused || !wasFocused))armed=true;
             }
             if(!focused) {wasFocused=false;return false;}
             if(!wasFocused) {wasFocused=true;due=now+100;expiry=now+2600;limit=now+5000;attempts=0;}
@@ -96,6 +98,19 @@ internal sealed class ClipboardRecovery {
         Check(!p.Tick(0,false,true,false,8100));
         Check(!p.Tick(0,true,true,false,8200));
         Check(!p.Tick(0,true,true,false,8400));
+        // The only interval in which sequence 8 first appears is already focused.
+        foreach(int step in new[]{25,50,100,107,125,200}) {
+            var rapid=new Policy();
+            Check(!rapid.Tick(7,false,false,false,100));
+            Check(!rapid.Tick(8,true,true,false,200));
+            int count=0;
+            for(long t=200+step;t<3200;t+=step){
+                if(rapid.Tick(8,true,true,t<450,t)){count++;rapid.Delivered();}
+            }
+            Check(count==1);
+            Check(!rapid.Tick(9,true,true,false,3400));
+            Check(!rapid.Tick(9,true,true,false,3600));
+        }
         // A busy owner can briefly hold the clipboard across desktop restore.
         p=new Policy();
         Check(!p.Tick(4,false,true,false,0));

@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -10,70 +13,933 @@ using Microsoft.Virtualization.Client.Interop;
 using AxMicrosoft.Virtualization.Client.Interop;
 
 namespace ClaudeVM {
+ // Shows the official Claude Desktop that runs inside the workstation VM.
+ // This elevated window never decides on network admission. The ordinary owner process asks the
+ // broker for a new, complete check, and only then may this window connect again.
  internal sealed class SessionWindow : System.Windows.Forms.Form {
   [ComImport, Guid("C1E6743A-41C1-4A74-832A-0DD06C1C7A0E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface PasswordSetter { void SetClearTextPassword(IntPtr bstr); }
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr window,bool revert);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu,uint flags,UIntPtr id,string text);
+  [DllImport("user32.dll")] static extern uint CheckMenuItem(IntPtr menu,uint id,uint flags);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window,StringBuilder name,int size);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [StructLayout(LayoutKind.Sequential)] struct Box{public int L,T,R,B;}
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int w,int h,uint flags);
+  delegate bool ChildVisitor(IntPtr window,IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,ChildVisitor visit,IntPtr data);
+  [DllImport("imm32.dll")] static extern IntPtr ImmAssociateContext(IntPtr window,IntPtr context);
+
+  enum Phase { Connecting, Live, Resizing, Lost, Closing }
+  static volatile SessionWindow current;
+#if FIXTURE
+  internal static int FixturePort;
+  internal static Func<Stream> FixtureText,FixtureLine;
+#endif
   readonly AxMsRdpClient10NotSafeForScripting client=new AxMsRdpClient10NotSafeForScripting();
   readonly System.Windows.Forms.Timer resizeTimer=new System.Windows.Forms.Timer();
+  readonly System.Windows.Forms.Timer sizeTimer=new System.Windows.Forms.Timer{Interval=420};
+  readonly System.Windows.Forms.Timer connectTimer=new System.Windows.Forms.Timer{Interval=65000};
+  readonly object sync=new object();
   const string Service="00000d3d-facb-11e6-bd58-64006a7986d3";
   const string DesktopTitle="Claude";
-  bool closing, sessionConnected;
-  int redraws;
+  const int MenuFull=0x1010,MenuWish=0x1020;
+  // These tasks belong to the ordinary program. This window only says that somebody asked for them.
+  static readonly string[] Wishes={"Attach","Folder","Changes","Menu"};
+  static readonly Color Paper=Color.FromArgb(250,249,245),Ink=Color.FromArgb(48,45,42),Accent=Color.FromArgb(169,73,45);
+  Phase phase=Phase.Connecting;
+  // What Claude itself does inside the workstation: live, min, covered, closed or gone.
+  LiveLine line;volatile bool leaving,renewing;volatile string quit="";string inside="live",above="";bool opening,awayTold,follows=true,dark,barOpen;
+  static int coverTime=12000;
+  readonly System.Windows.Forms.Timer coverTimer=new System.Windows.Forms.Timer();
+  readonly System.Windows.Forms.Timer awayTimer=new System.Windows.Forms.Timer{Interval=1500};
+  bool retryWanted,replaced,relinking,dragging,savedLogin,full,shownOnce;
+  bool dynamicSize=true;
+  int lastReason,redraws,textScale,generation,preparing=-1;
+  readonly System.Diagnostics.Stopwatch connectionAge=new System.Diagnostics.Stopwatch();
+  bool brief;
+  double ui;
+  readonly double start; // the scale that fonts in points are measured with
+  bool scaling;DateTime woke;
+  Size remote,tried;
+  Guid machine;
+  bool clipboard;
+  FormBorderStyle normalBorder=FormBorderStyle.Sizable;
+  readonly Panel cover=new Panel(),strip=new Panel();
+  readonly Label coverTitle=new Label(),coverText=new Label(),stripText=new Label();
+  readonly Button coverRetry=new Button(),stripRetry=new Button(),stripPut=new Button(),stripDone=new Button(),stripOpen=new Button();
+  // Text that did not reach Claude. It stays in memory only, until the user has decided.
+  readonly MissedText missed=new MissedText();
+  string noteText="";bool noteAgain,barAgain,barPut,barDone;
+  PictureBox still;
+  NativeInput native;
+  bool imeWanted;int imeTries;
+  readonly TitleButton button,draft;
+  readonly Button stripPeek=new Button();
+  readonly Label draftPreview=new Label{AutoEllipsis=true,UseMnemonic=false,TextAlign=ContentAlignment.MiddleLeft};
+  bool compact,expanded,revealed,quiet;
+  int draftGeneration;
+  volatile int helper=-1;
+  int hints;
+  DateTime pasteSeen=DateTime.UtcNow;
+  readonly System.Windows.Forms.Timer pasteTimer=new System.Windows.Forms.Timer{Interval=300};
+
+  // Notify the viewer's own helper to reconsider focus. No input, paths or data are sent.
+  static void NotifyPasteFocus(object sender,EventArgs args){
+   try{
+    using(var self=System.Diagnostics.Process.GetCurrentProcess())
+    using(var pulse=EventWaitHandle.OpenExisting(@"Local\CvmPasteFocus-"+self.Id,
+          System.Security.AccessControl.EventWaitHandleRights.Modify)){pulse.Set();}
+   }catch(WaitHandleCannotBeOpenedException){}
+    catch(UnauthorizedAccessException){}
+    catch(System.Security.SecurityException){}
+    catch(IOException){}
+  }
   internal SessionWindow(string mode){
+   if(!new[]{"auto","1600x900","1920x1080","1366x768","fullscreen"}.Contains(mode))throw new InvalidDataException();
+   using(var g=Graphics.FromHwnd(IntPtr.Zero))ui=start=Math.Max(1,g.DpiX/96.0);
+   coverTimer.Tick+=delegate{
+    coverTimer.Stop();
+    if(inside=="covered"){inside="other";ShowStrip();}
+   };
+   trayTimer.Tick+=delegate{ExpirePark(parkedFor.Elapsed);};
+   Activated+=NotifyPasteFocus;
+   Deactivate+=NotifyPasteFocus;
    Opacity=0;Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-   FormClosed+=delegate{Environment.Exit(0);};
-   Text=DesktopTitle;StartPosition=FormStartPosition.CenterScreen;
-   Size size;switch(mode){case "1600x900":size=new Size(1600,900);break;case "1920x1080":size=new Size(1920,1080);break;case "1366x768":size=new Size(1366,768);break;case "fullscreen":size=Screen.PrimaryScreen.Bounds.Size;break;default:throw new InvalidDataException();}
-   if(mode=="fullscreen"){FormBorderStyle=FormBorderStyle.None;WindowState=FormWindowState.Maximized;}
-   else{FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;}
-   var area=Screen.PrimaryScreen.WorkingArea;ClientSize=new Size(Math.Min(area.Width-30,size.Width),Math.Min(area.Height-66,size.Height));
-   // Keep a one-to-one viewport. Window movement and restore must not resize the RDP surface.
-   ClientSize=DisplaySize();
-   ((ISupportInitialize)client).BeginInit();client.Size=ClientSize;Controls.Add(client);((ISupportInitialize)client).EndInit();
+   FormClosed+=delegate{if(!leaving)Environment.Exit(0);};
+   Text=DesktopTitle;AutoScaleMode=AutoScaleMode.None;BackColor=Paper;
+   MinimumSize=Least(Screen.PrimaryScreen.WorkingArea);
+   Place(mode);
+   BuildNotices();
+   button=new TitleButton(this,ui,()=>Entry.Ask("Menu"));
+   draft=new TitleButton(this,ui,()=>{if(!missed.Empty){draftGeneration++;expanded=!expanded;HideDraftText();ShowStrip();}},true);
+   ((ISupportInitialize)client).BeginInit();client.Size=DisplayFit.Remote(ClientSize);Controls.Add(client);((ISupportInitialize)client).EndInit();
    resizeTimer.Tick+=delegate{UpdateDisplay();};
-   ClientSizeChanged+=delegate{QueueDisplayUpdate();};
-   ResizeEnd+=delegate{QueueDisplayUpdate();};
-   Activated+=delegate{QueueDisplayUpdate();};
-   client.OnConnected+=async delegate{
-    if(closing||sessionConnected)return;
-    sessionConnected=true;QueueDisplayUpdate();
-    await Task.Delay(1150);
-    if(closing||!sessionConnected)return;
-    int result=20;
-    try{result=await Task.Run(()=>Desktop.Send("connect"));}catch{}
-    if(closing||!sessionConnected)return;
-    // The authenticated desktop and the application window have independent readiness.
-    switch(result){
-     case 0: break;
-     case 11: Text="Claude · 工作机桌面（窗口助手未就绪，11）";break;
-     case 13: Text="Claude · 工作机桌面（未找到 Claude 主窗口，13）";break;
-     case 14: Text="Claude · 工作机桌面（未确认全屏或焦点，14）";break;
-     default: LaunchFailure("窗口助手校验或通信失败（代码 "+result+"）。请关闭此窗口，在管理工作台检查连接。");return;
-    }
-    Opacity=1;Activate();client.Focus();
+   sizeTimer.Tick+=delegate{SettleSize();};
+   pasteTimer.Tick+=delegate{TellPaste();};
+   connectTimer.Tick+=delegate{connectTimer.Stop();if(Is(Phase.Connecting)||Is(Phase.Resizing))Lost("连接 Claude 超时",0);};
+   ResizeBegin+=delegate{dragging=true;};
+   ResizeEnd+=delegate{dragging=false;Snap();QueueSize();QueueDisplayUpdate();};
+   ClientSizeChanged+=delegate{FitWhileMoving();QueueSize();QueueDisplayUpdate();};
+   Activated+=delegate{ReleaseModifiers();QueueDisplayUpdate();Front();};
+   // Text of the Windows input method may still be on its way. Only then may Claude lose its focus.
+   Deactivate+=delegate{if(revealed){HideDraftText();ShowStrip();}awayTimer.Stop();awayTimer.Start();};
+   awayTimer.Tick+=delegate{awayTimer.Stop();if(line!=null&&!awayTold){awayTold=true;line.Tell(new{t="away"});}};
+   Resize+=delegate{
+    if(WindowState==FormWindowState.Minimized){if(revealed){HideDraftText();ShowStrip();}}
+    else if(inside=="min")Claude();
    };
-   Shown+=async delegate{
-    await Task.Delay(65000);
-    if(!closing&&!sessionConnected&&Opacity==0)LaunchFailure("工作机桌面连接超时。请关闭此窗口，在管理工作台检查连接。");
-   };
-   client.OnLoginComplete+=delegate{QueueDisplayUpdate();};
-   client.OnRemoteDesktopSizeChange+=delegate{QueueDisplayUpdate();};
-   FormClosing+=delegate{closing=true;resizeTimer.Stop();};client.OnDisconnected+=(sender,args)=>{sessionConnected=false;resizeTimer.Stop();if(!closing)BeginInvoke((Action)(()=>{Opacity=1;Text="Claude VM · 桌面连接已断开";client.Visible=false;Controls.Add(new Label{Text="桌面连接已断开（代码 "+args.discReason+"）。关闭此窗口后，可在工作台重新校验并连接。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});}));};
+   Microsoft.Win32.SystemEvents.UserPreferenceChanged+=Preference;
+   Microsoft.Win32.SystemEvents.PowerModeChanged+=Power;
+   client.OnConnected+=delegate{Connected();};
+   client.OnLoginComplete+=delegate{QueueDisplayUpdate();if(Is(Phase.Resizing))RevealAfter(450);};
+   client.OnRemoteDesktopSizeChange+=(s,e)=>{remote=new Size(e.width,e.height);QueueDisplayUpdate();QueueSize();};
+   client.OnRequestGoFullScreen+=delegate{SetFull(true);};
+   client.OnRequestLeaveFullScreen+=delegate{SetFull(false);};
+   client.OnDisconnected+=(sender,args)=>Disconnected(args.discReason);
+   FormClosing+=delegate{Set(Phase.Closing);resizeTimer.Stop();sizeTimer.Stop();connectTimer.Stop();pasteTimer.Stop();awayTimer.Stop();EndPark();SavePlacement();
+    Microsoft.Win32.SystemEvents.UserPreferenceChanged-=Preference;
+    Microsoft.Win32.SystemEvents.PowerModeChanged-=Power;
+    button.Dispose();draft.Dispose();if(line!=null)line.Dispose();if(native!=null)native.Dispose();};
+   follows=!Saved("colours.txt","0");
+   Dress(follows&&Shade.Dark());
   }
-  void LaunchFailure(string message){
-   closing=true;sessionConnected=false;resizeTimer.Stop();
-   client.Visible=false;Text="ClaudeVM · 连接未完成";
-   Controls.Add(new Label{Text=message,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter});
+  int Px(int value){return (int)Math.Round(value*ui);}
+  bool Is(Phase value){lock(sync)return phase==value;}
+  void Set(Phase value){lock(sync){if(phase!=Phase.Closing)phase=value;}}
+
+  // ---- requests from the ordinary owner process, through the authenticated broker pipe ----
+  internal static object View(Dictionary<string,object> request){
+   var w=current;
+   if(w==null)return new{state="none",retry=false,replaced=false,reason=0,helper=-1,quit=""};
+   object note,again,act;
+   request.TryGetValue("note",out note);request.TryGetValue("again",out again);
+   // The menu is shown by the ordinary program. These words only change this window and never the network admission.
+   if(request.TryGetValue("act",out act)&&act is string){
+    string action=(string)act;object tag;
+    if(action=="approval"||action=="reopen"||action=="code-done"||action=="quit"){
+     if(request.TryGetValue("tag",out tag)&&tag is string)w.OnWindow(()=>w.TaggedRequest(action,(string)tag));
+    }else w.OnWindow(()=>w.Do(action));
+   }
+   string text=note as string;
+   if(text!=null)w.OnWindow(()=>w.ShowNote(text.Length>160?text.Substring(0,160):text,again is bool&&(bool)again));
+   lock(w.sync){
+    // Tray, progress and start-page reads share the pipe. Only the keeper
+    // can consume an owner's click, once, when ready to process it.
+    object poll;
+    bool retry=w.retryWanted&&act==null&&text==null&&request.TryGetValue("poll",out poll)&&true.Equals(poll);
+    if(retry)w.retryWanted=false;
+    Phase now=w.phase;return new{state=now.ToString().ToLowerInvariant(),retry=retry,replaced=w.replaced,reason=w.lastReason,brief=w.brief,helper=w.helper,quit=w.quit,codeReply=w.codeReply};
+   }
+  }
+  internal static string Stage(string code){
+   switch(code){
+    case "OpenWait":return "上一项检查还在进行，结束后自动继续…";
+    case "GWStart":return "正在启动后台环境…";
+    case "WSOffline":return "正在启动虚拟机，检查通过前保持断网…";
+    case "WSExit":return "正在核对虚拟机的出口 IP…";
+    case "TransferCheck":return "正在连接文件传输盘…";
+    case "FinalExit":return "正在确认连接仍受保护…";
+    case "SerialWait":return "正在等待网络就绪…";
+    case "Seal":return "正在确认网络隔离…";
+    case "Probing":return "正在检查固定 IP 和 DNS…";
+    case "Admitted":return "检查通过，正在打开 Claude…";
+    case "WSStart":return "检查通过，虚拟机还在启动…";
+    case "Again":return "暂时没有回应，正在重新连接…";
+    case "Answers":return "已经重新连上，正在继续…";
+    case "Release":return "正在保存并断开传文件的磁盘…";
+    case "StopWait":return "正在等待其他操作结束，最多等 20 秒…";
+    case "StopWS":return "正在关闭虚拟机里的系统，最多等两分钟…";
+    case "StopGW":return "正在关闭后台环境…";
+    case "GWRestart":return "正在重启网关，网络保持断开…";
+    default:return "正在准备…";
+   }
+  }
+  // No URLs or window titles cross the pipe. Ignore late answers after the owner leaves.
+  volatile string codeTag="",codeReply="";bool reopening;
+  string quitTag="";
+  void TaggedRequest(string action,string tag){
+   Guid parsed;
+   if(!Guid.TryParseExact(tag,"N",out parsed)||parsed.ToString("N")!=tag)return;
+   if(action=="code-done"){
+    if(tag!=codeTag)return;
+    codeTag=codeReply="";reopening=false;
+    if(inside=="closed")inside="gone";
+    ShowStrip();return;
+   }
+   if(codeTag.Length!=0||renewing||leaving||line==null||!Is(Phase.Live))return;
+   if(action=="quit"){
+    quit="";quitTag=tag;renewing=true;
+    line.Tell(new{t="quit-update",tag=tag});ShowStrip();return;
+   }
+   codeTag=tag;codeReply="";reopening=action=="reopen";
+   line.Tell(new{t=action,tag=tag});
+  }
+  void Do(string act){
+   switch(act){
+    case "tray":trayAvailable=true;break;
+    case "show":renewing=false;quitTag=quit="";Return();ShowStrip();break;
+    // Before an update. The helper over there asks Claude to end and says when nothing of it is left.
+    case "full":SetFull(!full);break;
+    case "ime":ToggleIme();break;
+    case "colours":ToggleColours();break;
+    case "again":lock(sync)retryWanted=true;break;
+    case "woke":Woke();break;
+    case "news":button.News=true;break;
+    case "seen":button.News=false;break;
+    case "close":Close();break;
+   }
+  }
+  // The machines are switched off on request. The window goes first, so nothing of it starts them again,
+  // and this program stays until they are off.
+  internal static void Vanish(){
+   var w=current;if(w==null)return;
+   w.leaving=true;
+   try{w.Invoke((Action)w.Close);}catch(InvalidOperationException){}
+   for(int i=0;i<100&&current!=null;i++)Thread.Sleep(50);
+  }
+  // Only a click on this window's caption X can park an admitted session.
+  // WM_CLOSE, Alt+F4, shutdown, the guest and the explicit menu stay real exits.
+  const int TrayMinutes=10;
+  readonly System.Windows.Forms.Timer trayTimer=new System.Windows.Forms.Timer{Interval=1000};
+  readonly System.Diagnostics.Stopwatch parkedFor=new System.Diagnostics.Stopwatch();
+  bool trayAvailable,captionClose;
+  bool CaptionClick(IntPtr point){
+   if(captionClose)return true;
+   long packed=point.ToInt64();
+   if(packed==0||packed==0x10000||packed==-1)return false;
+   var hit=Message.Create(Handle,0x84,IntPtr.Zero,point); // WM_NCHITTEST
+   base.WndProc(ref hit);
+   return hit.Result.ToInt64()==20; // HTCLOSE
+  }
+  bool Park(){
+   if(!trayAvailable||!Visible||WindowState==FormWindowState.Minimized||leaving||renewing||opening||
+      !Is(Phase.Live)||client.Connected!=1||noteText.Length!=0||Saved("close-to-tray.txt","0")||!Entry.Ask("Parked"))return false;
+   HideDraftText();expanded=false;
+   parkedFor.Restart();trayTimer.Start();
+   Hide();Frame();
+   return true;
+  }
+  void EndPark(){
+   trayTimer.Stop();parkedFor.Reset();
+  }
+  void ExpirePark(TimeSpan elapsed){
+   if(!parkedFor.IsRunning)return;
+   if(Visible){EndPark();return;}
+   if(elapsed.TotalMinutes<TrayMinutes)return;
+   EndPark();
+   Close();
+  }
+  // The user wants Claude in front, whatever hides it: this window, another window over there, or a program that ended.
+  void Return(){
+   bool parked=parkedFor.IsRunning;
+   if(parked){EndPark();Show();Frame();}
+   if(WindowState==FormWindowState.Minimized)ShowWindow(Handle,9);
+   Activate();SetForegroundWindow(Handle);
+   if(Is(Phase.Lost))return; // Showing the window is not consent to retry.
+   if(inside=="gone")Reopen();else if(inside!="live")Claude();
+  }
+  void Frame(){
+   if(button==null||IsDisposed)return;
+   bool title=Opacity==1&&!full&&!Is(Phase.Closing);
+   button.Follow(title);
+   if(draft!=null)draft.Follow(title&&Is(Phase.Live)&&!missed.Empty&&noteText.Length==0);
+  }
+  internal static void Progress(string code){
+   var w=current;
+   if(w!=null)w.OnWindow(()=>{if(w.Waking)return;if(w.Is(Phase.Lost)||w.noteText.Length!=0)w.ShowNote(Stage(code),false);});
+  }
+  void OnWindow(Action action){
+   try{if(IsHandleCreated&&!IsDisposed)BeginInvoke(action);}catch(InvalidOperationException){}
+  }
+
+  // The PC has just woken up. The display link often breaks then, and the complete check is already on its way.
+  bool Waking{get{return (DateTime.UtcNow-woke).TotalSeconds<RecoveryPlan.Quiet;}}
+  void Power(object sender,Microsoft.Win32.PowerModeChangedEventArgs e){if(e.Mode==Microsoft.Win32.PowerModes.Resume)OnWindow(Woke);}
+  void Woke(){woke=DateTime.UtcNow;if(Is(Phase.Lost))Resting();}
+  void Resting(){
+   lock(sync)if(replaced)return;
+   Text="Claude · 正在恢复连接";coverTitle.Text="正在恢复 Claude";coverText.Text=SessionKeeper.Waking;
+  }
+
+  // ---- connection life cycle ----
+  async void Connected(){
+   connectTimer.Stop();
+   if(Is(Phase.Connecting)&&preparing==generation)return;
+   int mine=++generation;
+   if(Is(Phase.Resizing)){RevealAfter(2500);return;}
+   if(!Is(Phase.Connecting))return;
+   // The guest helper waits for its own window. Start it while the picture
+   // settles, but do not reveal it early, or dispatch twice for one connection.
+   preparing=mine;
+   connectionAge.Restart();
+   var frame=Task.Delay(350);
+   await Task.Yield();
+   if(mine!=generation||!Is(Phase.Connecting))return;
+   int result=20;string missing=null;
+   try{
+    // During an update nothing may open Claude over there.
+    result=await Task.Run(()=>Desktop.Send(renewing?"check":"connect"));
+    // A machine that was just switched on may need longer, and most of all the very first start of its desktop.
+    // The start window still shows that Claude is on its way.
+    for(int more=FirstUse.Met()?1:3;more>0&&result==11&&!shownOnce&&FirstUse.Connected()&&mine==generation&&Is(Phase.Connecting);more--)
+     result=await Task.Run(()=>Desktop.Send("connect"));
+   }catch{}
+   await frame;
+   if(mine!=generation||!Is(Phase.Connecting))return;
+   helper=result;
+   // Nothing answers over there and nothing ever did: this computer was never connected. The start window explains the last step.
+   if(result==11&&!shownOnce&&!FirstUse.Connected())return;
+   // The authenticated desktop and the application window have independent readiness.
+   switch(result){
+    case 0:break;
+    case 11: missing="虚拟机还在准备。几秒后仍看不到 Claude 时，请双击虚拟机桌面上的 Claude 图标。（11）";break;
+    case 13: missing="Claude 还没有打开。请双击虚拟机桌面上的 Claude 图标。（13）";break;
+    case 14: missing="Claude 还没有完全打开，或有一个小窗口在等你处理。（14）";break;
+    default: Lost("没有连上虚拟机里的 Claude（代码 "+result+"）",0);return;
+   }
+   Text=DesktopTitle;
+   Reveal();
+   if(missing!=null)Hint(missing);
+   TextSize();
+  }
+  // The words of Claude are as large as those of Windows on the screen where this window is now.
+  async void TextSize(){
+   int wanted=DisplayFit.Scale(ui*96);
+   if(scaling||wanted==textScale||!Is(Phase.Live))return;
+   scaling=true;bool done=false;
+   try{done=await Task.Run(()=>Desktop.Send("scale-"+wanted))==0;}catch{}finally{scaling=false;}
+   if(!done)return;
+   textScale=wanted;
+   if(!IsDisposed&&DisplayFit.Scale(ui*96)!=wanted)TextSize();
+  }
+  async void RevealAfter(int delay){
+   int mine=generation;
+   await Task.Delay(delay);
+   if(mine==generation&&Is(Phase.Resizing)&&client.Connected==1)Reveal();
+  }
+  void Reveal(){
+   Set(Phase.Live);
+   lock(sync){replaced=false;retryWanted=false;}
+   cover.Visible=false;client.Visible=true;
+   if(still!=null){Controls.Remove(still);still.Dispose();still=null;}
    Opacity=1;
+   if(!shownOnce){shownOnce=true;Activate();}
+   QuietIme();ReleaseModifiers();ShowStrip();
+   if(imeWanted){imeTries=0;StartIme(false);}
+   pasteTimer.Start();
+   if(line==null)line=new LiveLine(LineSource(machine),Desktop.Pair(),"window",()=>OnWindow(Linked),row=>OnWindow(()=>Heard(row)));
+   else line.Nudge();
+   if(Form.ActiveForm==this&&client.CanFocus)client.Focus();
+   QueueDisplayUpdate();QueueSize();Frame();
   }
-  Size DisplaySize(){
-   // MS-RDPEDISP requires an even width and dimensions between 200 and 8192 pixels.
-   return new Size(Math.Max(200,Math.Min(8192,ClientSize.Width)) & ~1,
-                   Math.Max(200,Math.Min(8192,ClientSize.Height)));
+  void Disconnected(int reason){
+   if(Is(Phase.Closing)||!IsHandleCreated)return;
+   int extended=0;
+   try{extended=(int)client.ExtendedDisconnectReason;}catch{}
+   if(Is(Phase.Resizing)&&!relinking){
+    relinking=true;
+    BeginInvoke((Action)(()=>{try{Link();}catch{Lost("未能按新的窗口大小重新连接",reason);}}));
+    return;
+   }
+   if(Is(Phase.Lost))return;
+   lock(sync)replaced=extended==5;
+   BeginInvoke((Action)(()=>Lost(extended==5?"Claude 已在另一个窗口打开":"与 Claude 的连接断开了",reason)));
   }
-  // Keep the negotiated desktop size stable. Restore only the local paint surface and focus.
+  void Lost(string title,int reason){
+   if(Is(Phase.Closing)||Is(Phase.Lost)||IsDisposed)return;
+   Set(Phase.Lost);
+   HideDraftText();expanded=false;
+   if(native!=null)native.Quiet();
+   lock(sync){
+    lastReason=reason;
+    brief=EarlyLoss(reason,connectionAge.IsRunning,connectionAge.ElapsedMilliseconds)&&!replaced;
+    connectionAge.Reset();
+   }
+   generation++;
+   resizeTimer.Stop();sizeTimer.Stop();connectTimer.Stop();
+   client.Visible=false;strip.Visible=false;
+   if(still!=null){Controls.Remove(still);still.Dispose();still=null;}
+   Text="Claude · 桌面连接已断开";
+   coverTitle.Text=title;
+   coverText.Text="正在准备重新连接…"+(reason==0?"":"（代码 "+reason+"）");
+   coverRetry.Enabled=true;
+   if(Waking)Resting();
+   cover.Visible=true;cover.BringToFront();Opacity=1;Frame();
+  }
+  internal static bool EarlyLoss(int reason,bool connected,long ms){
+   return reason==2&&connected&&ms>=0&&ms<3000;
+  }
+  void Link(){
+   connectionAge.Reset();
+   Configure(machine,clipboard);
+   savedLogin=Supply(new Login(Files.Root+@"\state",machine));
+#if FIXTURE
+   if(FixturePort!=0){client.UserName="test";savedLogin=true;}
+#endif
+   connectTimer.Stop();connectTimer.Start();
+   client.Connect();
+  }
+  // Called by the broker only after the complete admission check has passed again.
+  void Resume(Guid id,bool textClipboard){
+   ShowNote("",false);
+   if(Is(Phase.Live)&&client.Connected==1)return;
+   machine=id;clipboard=textClipboard;relinking=false;
+   Set(Phase.Connecting);
+   coverText.Text="线路检查通过，正在打开 Claude…";coverRetry.Enabled=false;
+   // A display link that is still open must close first. Its own event then starts the new one.
+   if(client.Connected!=0){Set(Phase.Resizing);client.Disconnect();return;}
+   Link();
+  }
+
+  // ---- one window: what Claude does in the workstation happens here, and the other way round ----
+  Func<Stream> LineSource(Guid id){
+#if FIXTURE
+   if(FixtureLine!=null)return FixtureLine;
+   if(FixturePort!=0)return ()=>{throw new IOException();};
+#endif
+   return ()=>TextChannel.Connect(id,LiveLine.Port);
+  }
+  void Linked(){
+   // What happened before the connection broke still counts, until the workstation says something else.
+   if(inside!="gone"&&(inside!="min"||WindowState!=FormWindowState.Minimized))inside="live";
+   opening=awayTold=false;
+   Colours();ShowStrip();
+   if(Form.ActiveForm!=this){awayTimer.Stop();awayTimer.Start();}
+  }
+  void Front(){
+   awayTimer.Stop();
+   if(line!=null&&awayTold){awayTold=false;line.Tell(new{t="front"});}
+  }
+  void Claude(){if(line!=null)line.Tell(new{t="open"});}
+  void Heard(Dictionary<string,object> row){
+   string kind=row["t"] as string;
+   bool shown=Is(Phase.Live)||Is(Phase.Resizing);
+   if(kind=="max"&&shown){
+    if(full)SetFull(false);
+    else WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+    return;
+   }
+   if(kind=="code"){
+    object tag,result;
+    if(codeTag.Length==32&&codeReply==""&&row.TryGetValue("tag",out tag)&&codeTag.Equals(tag)&&row.TryGetValue("result",out result)){
+     string word=result as string;
+     if(reopening?(word=="started"||word=="unsafe"||word=="busy"):(word=="found"||word=="absent"))codeReply=codeTag+word;
+    }
+    return;
+   }
+   if(kind=="quit"){
+    object tag,ok;
+    if(renewing&&quitTag.Length==32&&quit==""&&row.TryGetValue("tag",out tag)&&quitTag.Equals(tag)&&row.TryGetValue("ok",out ok))
+     quit=quitTag+(true.Equals(ok)?"yes":"no");
+    return;
+   }
+   if(kind!="window")return;
+   inside=row["s"] as string??"";above=row["name"] as string??"";opening=false;
+   if(!shown)return;
+   if(inside=="closed"&&!renewing&&!reopening){Close();return;}
+   if(inside=="min"&&!reopening)WindowState=FormWindowState.Minimized;
+   ShowStrip();
+   // A new window owns its own timeout, even if two windows share an application name.
+   coverTimer.Stop();
+   if(inside=="covered"){coverTimer.Interval=coverTime;coverTimer.Start();}
+  }
+  async void Reopen(){
+   Claude();
+   if(client.CanFocus)client.Focus();
+   if(inside!="gone")return;
+   opening=true;ShowStrip();
+   await Task.Delay(25000);
+   if(opening&&!IsDisposed){opening=false;ShowStrip();}
+  }
+
+  // ---- light and dark ----
+  static string StateFile(string name){string file=Path.Combine(Files.Root,"state",name);Files.Local(file);return file;}
+  static bool Saved(string name,string value){
+   try{string file=StateFile(name);return File.Exists(file)&&new FileInfo(file).Length<16&&File.ReadAllText(file).Trim()==value;}
+   catch(IOException){}catch(UnauthorizedAccessException){}
+   return false;
+  }
+  void Preference(object sender,Microsoft.Win32.UserPreferenceChangedEventArgs e){
+   OnWindow(()=>{if(follows&&Shade.Dark()!=dark){Dress(!dark);Colours();}});
+  }
+  void Colours(){if(line!=null)line.Tell(new{t="colours",dark=follows?(object)Shade.Dark():null});}
+  void ToggleColours(){
+   follows=!follows;
+   try{File.WriteAllText(StateFile("colours.txt"),follows?"1":"0",new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}
+   Dress(follows&&Shade.Dark());Colours();
+  }
+  void Dress(bool night){
+   dark=night;button.Dress(night);draft.Dress(night);
+   if(IsHandleCreated)Shade.Title(Handle,night);
+   Color paper=night?Color.FromArgb(32,31,29):Paper,ink=night?Color.FromArgb(240,236,228):Ink;
+   BackColor=cover.BackColor=paper;coverTitle.ForeColor=ink;
+   coverText.ForeColor=night?Color.FromArgb(190,184,174):Color.FromArgb(98,92,84);
+   cover.Controls["Foot"].ForeColor=night?Color.FromArgb(150,144,134):Color.FromArgb(135,128,118);
+   strip.BackColor=night?Color.FromArgb(58,47,38):Color.FromArgb(253,243,232);
+   stripText.ForeColor=night?Color.FromArgb(243,214,186):Color.FromArgb(110,62,32);
+   draftPreview.ForeColor=stripText.ForeColor;
+   foreach(var b in new[]{stripRetry,stripPut,stripDone,stripOpen,stripPeek}){
+    b.BackColor=night?Color.FromArgb(74,61,50):Color.White;b.ForeColor=stripText.ForeColor;
+    b.FlatAppearance.BorderColor=night?Color.FromArgb(108,90,74):Color.FromArgb(226,205,184);
+   }
+  }
+
+  // ---- window size ----
+  // Never so large that the window could not be made smaller than the screen.
+  Size Least(Rectangle area){return new Size(Math.Min(Px(760),area.Width*2/3),Math.Min(Px(520),area.Height*2/3));}
+  Font Words(double size){return new Font("Microsoft YaHei UI",(float)(size*ui/start));}
+  // The window has come to a screen with another scale, or the owner has changed the scale of this one.
+  void Rescale(double now){
+   if(now==ui)return;
+   ui=now;
+   coverTitle.Font=Words(15);coverText.Font=Words(10.5);cover.Controls["Foot"].Font=Words(9);stripText.Font=Words(10);
+   draftPreview.Font=stripText.Font;
+   foreach(var b in new[]{coverRetry,stripRetry,stripPut,stripDone,stripOpen,stripPeek})b.Font=Words(10);
+   if(draft!=null)draft.Rescale(ui,Words(9));
+   if(button!=null)button.Rescale(ui,Words(9));
+   LayoutNotices();Frame();QueueSize();
+  }
+  void Place(string mode){
+   var area=Screen.PrimaryScreen.WorkingArea;
+   FormBorderStyle=FormBorderStyle.Sizable;MaximizeBox=true;
+   WindowPlacement saved=null;
+   try{
+    string file=PlacementFile();
+    if(File.Exists(file)&&new FileInfo(file).Length<80)
+     saved=WindowPlacement.Parse(File.ReadAllText(file),Screen.AllScreens.Select(s=>s.WorkingArea).ToArray(),MinimumSize);
+   }catch(IOException){}catch(UnauthorizedAccessException){}
+   if(saved!=null){StartPosition=FormStartPosition.Manual;Bounds=saved.Bounds;if(saved.Maximized)WindowState=FormWindowState.Maximized;}
+   else{StartPosition=FormStartPosition.CenterScreen;Size=WindowPlacement.Default(mode,area,ui);}
+   imeWanted=ImeSaved();
+   Snap();
+   if(mode=="fullscreen")SetFull(true);
+  }
+  // Avoids an uncovered strip of up to three pixels beside the picture.
+  void Snap(){if(!full&&WindowState==FormWindowState.Normal&&(ClientSize.Width&3)!=0)Width-=ClientSize.Width&3;}
+  static string PlacementFile(){string file=Path.Combine(Files.Root,@"state\claude-window.txt");Files.Local(file);return file;}
+  void SavePlacement(){
+   if(full)return;
+   try{
+    var record=new WindowPlacement{Bounds=WindowState==FormWindowState.Normal?Bounds:RestoreBounds,
+                                   Maximized=WindowState==FormWindowState.Maximized};
+    File.WriteAllText(PlacementFile(),record.Format(),new UTF8Encoding(false));
+   }catch(IOException){}catch(UnauthorizedAccessException){}
+  }
+  void SetFull(bool on){
+   if(on==full)return;
+   full=on;
+   if(on){WindowState=FormWindowState.Normal;FormBorderStyle=FormBorderStyle.None;WindowState=FormWindowState.Maximized;}
+   else{WindowState=FormWindowState.Normal;FormBorderStyle=normalBorder;}
+   try{client.FullScreen=on;}catch{}
+   if(!IsHandleCreated)return;
+   CheckMenuItem(GetSystemMenu(Handle,false),MenuFull,on?8u:0u);Frame();if(!missed.Empty)ShowStrip();
+  }
+  void Stretch(bool on){try{client.AdvancedSettings9.SmartSizing=on;}catch{}}
+  // The old picture is scaled while the border moves. A sharp picture follows when the size settles.
+  void FitWhileMoving(){
+   if(WindowState==FormWindowState.Minimized||!IsHandleCreated||client.IsDisposed)return;
+   LayoutNotices();
+   if(ClientSize.Width<1||ClientSize.Height<1)return;
+   if(Is(Phase.Live)&&!remote.IsEmpty)Stretch(DisplayFit.Changed(remote,DisplayFit.Remote(ClientSize)));
+   client.Size=DisplayFit.Remote(ClientSize);
+  }
+  void QueueSize(){if(Is(Phase.Live)&&WindowState!=FormWindowState.Minimized){sizeTimer.Stop();sizeTimer.Start();}}
+  void SettleSize(){
+   sizeTimer.Stop();
+   if(!Is(Phase.Live)||dragging||WindowState==FormWindowState.Minimized||client.Connected!=1)return;
+   if((GetAsyncKeyState(1)&0x8000)!=0){sizeTimer.Start();return;}
+   TextSize();
+   var wanted=DisplayFit.Remote(ClientSize);
+   if(!DisplayFit.Changed(remote,wanted)){tried=Size.Empty;Stretch(false);client.Size=wanted;return;}
+   // One attempt for each size. If the workstation keeps another size, scale the picture instead.
+   if(tried==wanted){Stretch(true);client.Size=wanted;return;}
+   if(dynamicSize){
+    dynamicSize=false;
+    try{
+     client.UpdateSessionDisplaySettings((uint)wanted.Width,(uint)wanted.Height,(uint)wanted.Width,(uint)wanted.Height,0,100,100);
+     AwaitDynamicSize(wanted);
+     return;
+    }catch{/* This workstation has no display control channel. Use one quick relink instead. */}
+   }
+   Relink();
+  }
+  async void AwaitDynamicSize(Size wanted){
+   int mine=generation;
+   await Task.Delay(1600);
+   if(mine!=generation||!Is(Phase.Live))return;
+   if(DisplayFit.Changed(remote,DisplayFit.Remote(ClientSize)))QueueSize();else dynamicSize=true;
+  }
+  // A size change replaces only the local Hyper-V display link. The Linux session keeps running,
+  // and neither the gateway nor its admission state is touched.
+  void Relink(){
+   tried=DisplayFit.Remote(ClientSize);
+   if(!savedLogin){Stretch(true);return;}
+   if(revealed){HideDraftText();ShowStrip();strip.Update();}
+   var area=client.RectangleToScreen(client.ClientRectangle);
+   try{
+    var shot=new Bitmap(Math.Max(1,area.Width),Math.Max(1,area.Height));
+    if(Form.ActiveForm==this)using(var g=Graphics.FromImage(shot))g.CopyFromScreen(area.Location,Point.Empty,area.Size);
+    still=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.StretchImage,Image=shot,BackColor=Paper};
+    Controls.Add(still);still.BringToFront();
+    if(strip.Visible)strip.BringToFront();
+   }catch(Win32Exception){}catch(ArgumentException){}
+   relinking=false;Set(Phase.Resizing);generation++;
+   client.Disconnect();
+  }
+
+  // ---- notices ----
+  void BuildNotices(){
+   cover.Dock=DockStyle.Fill;cover.BackColor=Paper;cover.Visible=false;
+   coverTitle.Font=new Font("Microsoft YaHei UI",15);coverTitle.ForeColor=Ink;
+   coverText.Font=new Font("Microsoft YaHei UI",10.5f);coverText.ForeColor=Color.FromArgb(98,92,84);
+   coverTitle.TextAlign=ContentAlignment.BottomCenter;coverText.TextAlign=ContentAlignment.TopCenter;
+   var foot=new Label{Name="Foot",Text="重连前会重新核对固定 IP 和 DNS。不会自动关机、结束桌面或重发消息。",
+       Font=new Font("Microsoft YaHei UI",9),ForeColor=Color.FromArgb(135,128,118),TextAlign=ContentAlignment.TopCenter};
+   StyleButton(coverRetry,true);
+   cover.Controls.AddRange(new Control[]{coverTitle,coverText,coverRetry,foot});
+   strip.BackColor=Color.FromArgb(253,243,232);strip.Visible=false;
+   stripText.Font=new Font("Microsoft YaHei UI",10);stripText.ForeColor=Color.FromArgb(110,62,32);stripText.TextAlign=ContentAlignment.MiddleLeft;
+   stripText.AutoEllipsis=true;stripText.UseMnemonic=false;
+   foreach(var b in new[]{stripRetry,stripPut,stripDone,stripOpen}){StyleButton(b,false);strip.Controls.Add(b);}
+   strip.Controls.Add(stripText);
+   StyleButton(stripPeek,false);strip.Controls.Add(stripPeek);strip.Controls.Add(draftPreview);
+   draftPreview.Font=stripText.Font;stripPeek.Visible=draftPreview.Visible=false;
+   stripPeek.Click+=delegate{
+    if(!compact||missed.Empty||missed.Put.Length==0)return;
+    revealed=!revealed;expanded=true;ShowStrip();if(client.CanFocus)client.Focus();
+   };
+   strip.Paint+=(o,e)=>{if(compact||quiet)ControlPaint.DrawBorder(e.Graphics,strip.ClientRectangle,stripPut.FlatAppearance.BorderColor,ButtonBorderStyle.Solid);};
+   stripPut.Click+=delegate{Decide(true);};stripDone.Click+=delegate{Decide(false);};stripOpen.Click+=delegate{Reopen();};
+   foreach(var b in new[]{coverRetry,stripRetry}){
+    var button=b;
+    button.Click+=delegate{button.Enabled=false;lock(sync)retryWanted=true;};
+   }
+   Controls.Add(cover);Controls.Add(strip);
+   LayoutNotices();
+  }
+  static void StyleButton(Button button,bool main){
+   button.Text="立即重试";button.FlatStyle=FlatStyle.Flat;button.Cursor=Cursors.Hand;
+   button.Font=new Font("Microsoft YaHei UI",10);
+   button.BackColor=main?Accent:Color.White;button.ForeColor=main?Color.White:Color.FromArgb(110,62,32);
+   button.FlatAppearance.BorderColor=main?Accent:Color.FromArgb(226,205,184);
+  }
+  void LayoutNotices(){
+   int w=ClientSize.Width,h=ClientSize.Height,mid=h/2;
+   coverTitle.SetBounds(Px(24),mid-Px(118),Math.Max(1,w-Px(48)),Px(46));
+   coverText.SetBounds(Px(24),mid-Px(62),Math.Max(1,w-Px(48)),Px(50));
+   coverRetry.SetBounds((w-Px(150))/2,mid,Px(150),Px(42));
+   cover.Controls["Foot"].SetBounds(Px(24),mid+Px(62),Math.Max(1,w-Px(48)),Px(44));
+   if(compact){
+    int pad=Px(12),gap=Px(7),wide=Math.Min(Px(354),Math.Max(1,w-Px(16)));
+    var row=new List<Button>();
+    if(barPut){row.Add(stripPeek);row.Add(stripPut);}
+    row.Add(stripDone);
+    int y=Px(38),content=Math.Max(1,wide-2*pad);
+    stripText.SetBounds(pad,Px(4),content,Px(32));
+    draftPreview.SetBounds(pad,y,content,Px(24));
+    if(revealed)y+=Px(30);
+    int x=pad;
+    foreach(var item in row){
+     int bw=Math.Min(content,Math.Max(Px(62),TextRenderer.MeasureText(item.Text,item.Font).Width+Px(18)));
+     if(x>pad&&x+bw>wide-pad){x=pad;y+=Px(35);}
+     item.SetBounds(x,y,bw,Px(29));x+=bw+gap;
+    }
+    strip.SetBounds(Math.Max(0,w-wide-Px(10)),Px(8),wide,y+Px(39));
+    return;
+   }
+   if(quiet){
+    int room=Math.Max(1,Math.Min(w-Px(40),Px(396)));
+    Size text=TextRenderer.MeasureText(stripText.Text,stripText.Font,new Size(room,0),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix);
+    int wide=Math.Min(room,Math.Max(Px(102),text.Width+Px(3)))+Px(24),tall=Math.Max(Px(36),text.Height+Px(16));
+    stripText.SetBounds(Px(12),0,Math.Max(1,wide-Px(24)),tall);
+    strip.SetBounds(Math.Max(0,w-wide-Px(10)),Px(8),wide,tall);
+    return;
+   }
+   strip.SetBounds(0,0,w,Px(42));
+   int right=w-Px(14);
+   foreach(var pair in new[]{Tuple.Create(stripRetry,barAgain),Tuple.Create(stripDone,barDone),Tuple.Create(stripPut,barPut),Tuple.Create(stripOpen,barOpen)}){
+    if(!pair.Item2)continue;
+    int wide=Math.Max(Px(98),TextRenderer.MeasureText(pair.Item1.Text,pair.Item1.Font).Width+Px(26));
+    right-=wide;pair.Item1.SetBounds(right,Px(6),wide,Px(30));right-=Px(8);
+   }
+   stripText.SetBounds(Px(16),0,Math.Max(1,right-Px(20)),Px(42));
+  }
+  void ShowNote(string text,bool again){
+   if(Is(Phase.Lost)){
+    if(text.Length!=0)coverText.Text=text;
+    coverRetry.Enabled=again;
+    return;
+   }
+   if(text.Length!=0&&!Is(Phase.Live))return;
+   noteText=text;noteAgain=again;ShowStrip();
+  }
+  // A network warning takes priority. Drafts can be reopened from the title bar.
+  void HideDraftText(){revealed=false;draftPreview.Text="";draftPreview.Visible=false;}
+  void ShowStrip(){
+   hints++;Frame();
+   bool note=noteText.Length!=0,ask=!note&&!missed.Empty;
+   bool gone=inside=="gone",covered=inside=="covered";
+   if(!ask||!Is(Phase.Live))HideDraftText();
+   if(renewing&&!note&&!ask&&Is(Phase.Live)){Bar("正在更新虚拟机里的 Claude，完成后会自动重新打开。",false,false,false);return;}
+   if(!note&&!ask&&!gone&&!covered||!Is(Phase.Live)){strip.Visible=false;return;}
+   if(!note&&!ask){
+    stripOpen.Text=gone?"重新打开 Claude":"回到 Claude";
+    Bar(gone?(opening?"正在打开 Claude…":"Claude 已经退出。对话都在，重新打开就能继续。"):"「"+above+"」挡住了 Claude。",false,false,false,!opening);
+    return;
+   }
+   if(ask&&!expanded&&!full){strip.Visible=false;return;}
+   Bar(note?noteText:missed.Say(),note,ask&&missed.Put.Length!=0,ask);
+   stripRetry.Enabled=noteAgain;
+  }
+  void Bar(string text,bool again,bool put,bool done,bool open=false){
+   compact=done&&!again;
+   if(!compact||!put)HideDraftText();
+   quiet=!again&&!put&&!done&&!open&&noteText.Length==0;
+   stripPeek.Visible=compact&&put;stripPeek.Text=revealed?"隐藏":"查看";
+   draftPreview.Text=revealed?missed.Preview():"";draftPreview.Visible=revealed;
+   stripText.Text=text;stripPut.Text=missed.Put;stripDone.Text=missed.Done;
+   barAgain=again;barPut=put;barDone=done;barOpen=open;
+   stripRetry.Visible=again;stripPut.Visible=put;stripDone.Visible=done;stripOpen.Visible=open;
+   stripPut.Enabled=put&&native!=null&&native.Enabled;
+   if(put&&!stripPut.Enabled)stripText.Text=(missed.EnterHeld?"回车已拦下。":"")+"切回 Windows 输入法后可补入。";
+   LayoutNotices();strip.Visible=true;strip.BringToFront();
+  }
+  async void Missed(string text,bool unsure,char why,int dropped){
+   bool first=missed.Empty;
+   missed.Add(text,unsure,why,dropped);
+   if(why=='E'||why=='S'||first){expanded=true;HideDraftText();}
+   ShowStrip();
+   int mine=++draftGeneration;
+   await Task.Delay(5000);
+   while(mine==draftGeneration&&!IsDisposed&&!missed.Empty&&!revealed){
+    if(!strip.Visible||(!strip.ContainsFocus&&!strip.ClientRectangle.Contains(strip.PointToClient(Cursor.Position)))){
+     expanded=false;ShowStrip();break;
+    }
+    await Task.Delay(500);
+   }
+  }
+  void Decide(bool put){
+   if(missed.Empty||put&&(native==null||!native.Enabled))return;
+   string text=missed.Take(put);
+   HideDraftText();draftGeneration++;expanded=!missed.Empty;
+   if(client.CanFocus)client.Focus();
+   if(native!=null)native.Settle(text,!missed.Empty);
+   ShowStrip();
+  }
+
+  // A short message that needs no decision. It never covers a network notice.
+  async void Hint(string text){
+   if(!Is(Phase.Live)||noteText.Length!=0||!missed.Empty)return;
+   int mine=++hints;
+   Bar(text,false,false,false);
+   await Task.Delay(5000);
+   if(mine!=hints||IsDisposed)return;
+   ShowStrip();
+  }
+
+  // The paste helper leaves one short status line. Without this, a refused paste looked like a dead key.
+  void TellPaste(){
+   if(!Is(Phase.Live)||WindowState==FormWindowState.Minimized)return;
+   try{
+    var file=new FileInfo(Desktop.PasteRoute());
+    if(!file.Exists||file.Length>80||file.LastWriteTimeUtc<=pasteSeen)return;
+    pasteSeen=file.LastWriteTimeUtc;
+    string text=PasteNotice.Explain(File.ReadAllText(file.FullName));
+    if(text.Length!=0)Hint(text);
+   }catch(IOException){}catch(UnauthorizedAccessException){}
+  }
+
+  // While text waits for a decision, the bar stays. The explanation then takes the place of its first words.
+  async void Explain(string text){
+   if(missed.Empty||noteText.Length!=0){Hint(text);return;}
+   Bar(text,false,missed.Put.Length!=0,true);
+   int mine=++hints;
+   await Task.Delay(6000);
+   if(mine==hints&&!IsDisposed)ShowStrip();
+  }
+
+  // ---- Windows input method ----
+#if FIXTURE
+  internal static string FixtureIme;
+#endif
+  static string ImeFile(){
+#if FIXTURE
+   if(FixtureIme!=null)return FixtureIme;
+#endif
+   string file=Path.Combine(Files.Root,@"state\windows-ime.txt");Files.Local(file);return file;}
+  // The words come from the input method of Windows, unless the user has chosen the other one.
+  static bool ImeSaved(){
+#if FIXTURE
+   if(FixtureText==null)return false; // nobody plays the input box of the workstation
+#endif
+   try{string file=ImeFile();return !File.Exists(file)||new FileInfo(file).Length<16&&File.ReadAllText(file).Trim()!="0";}
+   catch(IOException){}catch(UnauthorizedAccessException){}
+   return false;
+  }
+  static bool ImeChosen(){try{return File.Exists(ImeFile());}catch(IOException){return true;}catch(UnauthorizedAccessException){return true;}}
+  static void KeepIme(bool wanted){try{File.WriteAllText(ImeFile(),wanted?"1":"0",new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}}
+  void ToggleIme(){
+   imeWanted=!imeWanted;imeTries=0;KeepIme(imeWanted);
+   if(imeWanted){StartIme(true);return;}
+   if(native==null){QuietIme();Hint("请点回输入框，用 Ctrl + 空格切换中英文。");return;}
+   native.Use(false,ok=>OnWindow(()=>{
+    if(imeWanted||!Is(Phase.Live))return;
+    ReleaseModifiers();
+    if(!missed.Empty){ShowStrip();return;}
+    Hint(ok?"已启用虚拟机输入法。Ctrl + 空格切换中英文。":"未确认输入法已就绪。请点回输入框，再切换一次。");
+   }));
+  }
+  IntPtr KeyboardWindow(){
+   IntPtr found=IntPtr.Zero;
+   EnumChildWindows(client.Handle,(window,data)=>{
+    var name=new StringBuilder(64);GetClassName(window,name,64);
+    if(name.ToString()!="IHWindowClass")return true;
+    found=window;return false;
+   },IntPtr.Zero);
+   return found;
+  }
+  Func<Stream> TextSource(Guid id){
+#if FIXTURE
+   if(FixtureText!=null)return FixtureText;
+#endif
+   return ()=>TextChannel.Connect(id);
+  }
+  void StartIme(bool asked){
+   try{
+    if(!Is(Phase.Live))return;
+    if(native==null)native=new NativeInput(new TextChannel(TextSource(machine),Desktop.Pair()),()=>remote,text=>OnWindow(()=>Explain(text)),(text,unsure,why,dropped)=>OnWindow(()=>Missed(text,unsure,why,dropped)));
+    if(!native.Attach(KeyboardWindow()))throw new IOException();
+    native.Use(true,ok=>OnWindow(()=>{
+     if(!imeWanted||!Is(Phase.Live))return;
+     if(!missed.Empty)ShowStrip();
+     bool chosen=ImeChosen();
+     // The first time it simply works, or the other input method goes on without a word. The desktop over there may still be starting.
+     if(ok&&!chosen){KeepIme(true);Hint("可以直接用 Windows 输入法打字了。想换回虚拟机里的，在菜单里点一下。");}
+     else if(!ok&&!asked&&imeTries++<3){ImeLater();}
+     else if(!ok&&chosen)Hint(native.OldHelper?"虚拟机里的输入助手还是旧版，重新打开 Claude 后会自动更新。这次先用虚拟机里的输入法。":"虚拟机里的输入助手没有响应，继续使用虚拟机里的输入法。");
+     else if(asked)Hint("现在可以直接用 Windows 输入法打字。");
+    }));
+   }catch(IOException){
+    if(!asked&&imeTries++<3)ImeLater();
+    else if(asked||ImeChosen())Hint("暂时无法使用 Windows 输入法，继续使用虚拟机里的输入法。");
+   }
+    catch(UnauthorizedAccessException){}
+  }
+
+  async void ImeLater(){
+   await Task.Delay(6000);
+   if(imeWanted&&!IsDisposed&&Is(Phase.Live)&&(native==null||!native.Enabled))StartIme(false);
+  }
+
+  // ---- keyboard ----
+  // Alt+Tab can leave a modifier pressed on the Linux side, which then swallows Ctrl+V and typing.
+  // Release events are sent only for keys the user is not holding.
+  void ReleaseModifiers(){
+   if(!Is(Phase.Live)||client.Connected!=1)return;
+   try{
+    var keys=(IMsRdpClientNonScriptable5)client.GetOcx();
+    foreach(var pair in new[]{new[]{0xA4,0x38},new[]{0xA2,0x1D},new[]{0xA0,0x2A},new[]{0xA1,0x36}}){
+     if((GetAsyncKeyState(pair[0])&0x8000)!=0)continue;
+     bool up=true;int code=pair[1];
+     keys.SendKeys(1,ref up,ref code);
+    }
+   }catch(COMException){}catch(InvalidCastException){}
+  }
+  // Typing goes to the input method inside the workstation. An active Windows input method
+  // would otherwise intercept the same letters first.
+  void QuietIme(){
+   try{
+    ImmAssociateContext(client.Handle,IntPtr.Zero);
+    EnumChildWindows(client.Handle,(window,data)=>{ImmAssociateContext(window,IntPtr.Zero);return true;},IntPtr.Zero);
+   }catch(EntryPointNotFoundException){}
+  }
+  protected override void OnHandleCreated(EventArgs e){
+   base.OnHandleCreated(e);
+   Rescale(EveryScreen.Of(Handle,ui));
+   Shade.Title(Handle,dark);
+   IntPtr menu=GetSystemMenu(Handle,false);
+   if(menu==IntPtr.Zero)return;
+   AppendMenu(menu,0x800,UIntPtr.Zero,null);
+   var names=new[]{"添加附件…","添加文件夹…","查看改动和撤销…"};
+   for(int i=0;i<names.Length;i++)AppendMenu(menu,0,(UIntPtr)(MenuWish+16*i),names[i]);
+   AppendMenu(menu,0x800,UIntPtr.Zero,null);
+   AppendMenu(menu,full?8u:0u,(UIntPtr)MenuFull,"全屏\tCtrl+Alt+Break");
+   AppendMenu(menu,0,(UIntPtr)(MenuWish+16*names.Length),"设置和更多…");
+  }
+  protected override void WndProc(ref Message m){
+   if(m.Msg==0xA1&&m.WParam.ToInt64()==20){ // WM_NCLBUTTONDOWN on the X button
+    captionClose=true;
+    try{base.WndProc(ref m);}finally{captionClose=false;}
+    return;
+   }
+   if(m.Msg==0x112){
+    int id=(int)(m.WParam.ToInt64()&0xFFF0);
+    if(id==0xF060&&CaptionClick(m.LParam)&&Park()){m.Result=IntPtr.Zero;return;}
+    if(id==MenuFull){SetFull(!full);return;}
+    if(id>=MenuWish&&id<MenuWish+16*Wishes.Length){Entry.Ask(Wishes[(id-MenuWish)/16]);return;}
+   }
+   if(m.Msg==0x2E0){
+    // Windows names the place and size that look the same with the new scale.
+    var box=(Box)Marshal.PtrToStructure(m.LParam,typeof(Box));
+    var target=Rectangle.FromLTRB(box.L,box.T,box.R,box.B);
+    if(!full&&WindowState==FormWindowState.Normal)
+     target=WindowPlacement.OnScale(target,Screen.FromRectangle(target).WorkingArea);
+    MinimumSize=Size.Empty;
+    SetWindowPos(Handle,IntPtr.Zero,target.X,target.Y,target.Width,target.Height,0x14);
+    Rescale(Math.Max(1,(m.WParam.ToInt64()&0xFFFF)/96.0));
+    MinimumSize=Least(Screen.FromHandle(Handle).WorkingArea);
+    m.Result=IntPtr.Zero;return;
+   }
+   base.WndProc(ref m);
+   if(m.Msg==0x47)Frame(); // moved, resized, minimised or restored
+  }
+
+  // Keep the negotiated picture stable. Restore only the local paint surface and focus.
   void QueueDisplayUpdate(){
-   if(closing || !sessionConnected)return;
+   if(!Is(Phase.Live))return;
    resizeTimer.Stop();
    if(WindowState==FormWindowState.Minimized)return;
    redraws=2;
@@ -82,38 +948,55 @@ namespace ClaudeVM {
   }
   void UpdateDisplay(){
    resizeTimer.Stop();
-   if(closing || !sessionConnected || WindowState==FormWindowState.Minimized ||
+   if(!Is(Phase.Live) || WindowState==FormWindowState.Minimized ||
       !client.IsHandleCreated || !client.Visible || client.IsDisposed)return;
    client.Invalidate(true);client.Refresh();
    if(--redraws>0){resizeTimer.Interval=600;resizeTimer.Start();}
    if(Form.ActiveForm==this && client.CanFocus && !client.ContainsFocus)client.Focus();
   }
   protected override void Dispose(bool disposing){
-   if(disposing){closing=true;sessionConnected=false;resizeTimer.Dispose();}
+   if(disposing){Set(Phase.Closing);resizeTimer.Dispose();sizeTimer.Dispose();connectTimer.Dispose();pasteTimer.Dispose();awayTimer.Dispose();trayTimer.Dispose();coverTimer.Dispose();if(still!=null)still.Dispose();}
    base.Dispose(disposing);
   }
-  internal void Configure(Guid machine,bool textClipboard){
-   if(machine==Guid.Empty)throw new InvalidDataException();
+  internal void Configure(Guid id,bool textClipboard){
+   if(id==Guid.Empty)throw new InvalidDataException();
    var extended=(IMsRdpExtendedSettings)client.GetOcx();object enabled=true,service=Service;
    extended.set_Property("HvSocketEnabled",ref enabled);extended.set_Property("HvSocketServiceId",ref service);
-   client.Server=machine.ToString("D");var remoteSize=client.Size;client.DesktopWidth=remoteSize.Width;client.DesktopHeight=remoteSize.Height;client.ColorDepth=32;
+   remote=DisplayFit.Remote(WindowState==FormWindowState.Minimized?RestoreBounds.Size:ClientSize);
+   client.Server=id.ToString("D");client.DesktopWidth=remote.Width;client.DesktopHeight=remote.Height;client.ColorDepth=32;
    client.TransportSettings.GatewayUsageMethod=0;var adv=client.AdvancedSettings9;
+   // Recovery always passes the network admission check first, so the control must not reconnect by itself.
    adv.EnableAutoReconnect=false;adv.EnableCredSspSupport=false;adv.SmartSizing=false;adv.BitmapPersistence=0;
    adv.RedirectDrives=false;adv.RedirectDevices=false;adv.RedirectPorts=false;adv.RedirectPrinters=false;adv.RedirectSmartCards=false;adv.RedirectPOSDevices=false;adv.RedirectClipboard=textClipboard;adv.AudioCaptureRedirectionMode=false;
    var local=(IMsRdpClientNonScriptable5)client.GetOcx();local.RedirectDynamicDevices=false;local.RedirectDynamicDrives=false;local.AllowCredentialSaving=false;local.PromptForCredentials=false;local.PromptForCredsOnClient=false;
-   adv.CachePersistenceActive=0;
-   client.ConnectingText="正在通过 Hyper-V 套接字连接工作机…";
+   adv.CachePersistenceActive=0;adv.ContainerHandledFullScreen=1;
+   // Alt+Tab and the Windows key always belong to Windows, also in full screen.
+   try{client.SecuredSettings3.KeyboardHookMode=0;}catch(COMException){}
+   client.ConnectingText="正在打开 Claude…";
+#if FIXTURE
+   if(FixturePort!=0){
+    enabled=false;extended.set_Property("HvSocketEnabled",ref enabled);
+    client.Server="127.0.0.2";adv.RDPPort=FixturePort;adv.AuthenticationLevel=0;
+   }
+#endif
   }
-  internal void Supply(Login store){store.Read((user,secret)=>{client.UserName=user;client.Domain="Xorg";var native=(PasswordSetter)client.GetOcx();IntPtr buffer=Marshal.SecureStringToBSTR(secret);try{native.SetClearTextPassword(buffer);}finally{Marshal.ZeroFreeBSTR(buffer);}});}
-  internal static void Open(Guid machine,string mode,bool textClipboard){
-   if(machine!=Login.Registered())throw new InvalidDataException();
-   ShowSession(mode,window=>{window.Configure(machine,textClipboard);window.Supply(new Login(Files.Root+@"\state",machine));window.client.Connect();});
+  internal bool Supply(Login store){return store.Read((user,secret)=>{client.UserName=user;client.Domain="Xorg";var native=(PasswordSetter)client.GetOcx();IntPtr buffer=Marshal.SecureStringToBSTR(secret);try{native.SetClearTextPassword(buffer);}finally{Marshal.ZeroFreeBSTR(buffer);}})!=null;}
+  internal static void Open(Guid id,string mode,bool textClipboard){
+   if(id!=Login.Registered())throw new InvalidDataException();
+   var existing=current;
+   if(existing!=null){
+    Exception failure=null;
+    existing.Invoke((Action)(()=>{try{existing.Resume(id,textClipboard);}catch(Exception e){failure=e;existing.Lost("没有重新连上 Claude",0);}}));
+    if(failure!=null)throw new IOException();
+    return;
+   }
+   ShowSession(mode,window=>{window.machine=id;window.clipboard=textClipboard;window.Link();});
   }
   static void ShowSession(string mode,Action<SessionWindow> connect){
-   var started=new TaskCompletionSource<bool>();var thread=new Thread(()=>{try{using(var window=new SessionWindow(mode)){
-    window.Shown+=delegate{try{connect(window);started.TrySetResult(true);}catch{started.TrySetResult(false);window.Close();}};
+   var started=new TaskCompletionSource<bool>();var thread=new Thread(()=>{try{EveryScreen.On();using(var window=new SessionWindow(mode)){
+    window.Shown+=delegate{try{current=window;connect(window);started.TrySetResult(true);}catch{current=null;started.TrySetResult(false);window.Close();}};
     Application.Run(window);
-   }}catch{started.TrySetResult(false);}finally{started.TrySetResult(false);}});
+   }}catch{started.TrySetResult(false);}finally{current=null;started.TrySetResult(false);}});
    thread.IsBackground=true;thread.SetApartmentState(ApartmentState.STA);thread.Start();if(!started.Task.GetAwaiter().GetResult())throw new IOException();
   }
  }

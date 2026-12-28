@@ -1,6 +1,6 @@
 flush ruleset
 table inet cvm {
-  set ws_forward { type ipv4_addr; flags timeout; timeout 10s; }
+  set ws_forward { type ipv4_addr; flags timeout; timeout 25s; }
   counter wan_drop {}
   counter entry_tx {}
   counter entry_rx {}

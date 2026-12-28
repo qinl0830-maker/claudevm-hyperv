@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import contextlib, ipaddress, json, os, re, select, socket, subprocess, sys, time, tty, uuid
+import contextlib, ipaddress, json, os, re, select, socket, subprocess, sys, threading, time, tty, uuid
 from pathlib import Path
 
 BASE=Path("/opt/cvm")
@@ -108,6 +108,22 @@ def arm(profile):
         stop_workers()
         raise
 
+def check_both_exits(expected):
+    # Only the two HTTPS observations overlap. The DNS and firewall checks have
+    # already succeeded. Both requests finish before the uplink epoch is read again.
+    from concurrent.futures import ThreadPoolExecutor
+    sites=("https://api.ipify.org","https://checkip.amazonaws.com")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending=[pool.submit(cmd,"curl","-q","--noproxy","*","-4fsS","--max-time","10",url) for url in sites]
+    failed=None
+    for url,job in zip(sites,pending):
+        try: seen=job.result()
+        except (subprocess.CalledProcessError,subprocess.TimeoutExpired) as error:
+            failed=(url.split("/")[2],getattr(error,"returncode",28))
+            continue
+        if seen!=expected:raise ValueError("observed IPv4 differs from selected profile")
+    if failed:raise ValueError("HTTPS exit observation failed at %s (curl %s)"%failed)
+
 def verify_path(expected):
     if not isinstance(expected,str):
         raise ValueError("static public IPv4 required")
@@ -129,11 +145,7 @@ def verify_path(expected):
         raise ValueError("IPv6 unexpectedly reachable")
     from dns_gate import fresh
     fresh()
-    for url in ("https://api.ipify.org","https://checkip.amazonaws.com"):
-        try:seen=cmd("curl","-q","--noproxy","*","-4fsS","--max-time","10",url)
-        except subprocess.CalledProcessError as e:
-            raise ValueError("HTTPS exit observation failed at "+url.split("/")[2]+" (curl "+str(e.returncode)+")")
-        if seen!=expected: raise ValueError("observed IPv4 differs from selected profile")
+    check_both_exits(expected)
     if attachment()!=epoch:raise ValueError("gateway WAN changed during verification")
     return epoch
 
@@ -143,11 +155,16 @@ def probe(expected):
     ticket=RUN/"wan-epoch"
     if attachment()!=epoch:raise ValueError("gateway WAN changed during verification")
     if not ticket.exists():
-        ticket.write_text(epoch)
+        # The ticket says that the guard has really started once. After that only the whole gate opens the way again.
+        # A start that failed leaves no ticket behind, so the next probe may try it.
         permit=RUN/"guard-start"
-        permit.touch(exist_ok=False)
-        try:cmd("systemctl","start","cvm-link-guard")
+        permit.write_text(epoch)
+        try:cmd("systemctl","start","cvm-link-guard",timeout=30)
+        except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
+            for word in ("stop","reset-failed"):cmd("systemctl",word,"cvm-link-guard",check=False)
+            raise ValueError("forwarding guard could not verify the uplink") from None
         finally:permit.unlink(missing_ok=True)
+        ticket.write_text(epoch)
     if (ticket.read_text()!=epoch or cmd("systemctl","is-active","cvm-link-guard",check=False)!="active"
             or not member() or attachment()!=epoch):
         raise ValueError("forwarding lease closed; rearm required")
@@ -215,6 +232,16 @@ def action(q):
         return {"data":base64.b64encode(data).decode()}
     raise ValueError("unknown operation")
 
+def spare_memory(block=Path("/sys/block/zram0")):
+    """Swap that lives compressed in memory, for the moment until Hyper-V adds more. It never reaches the disk, so nothing the
+    tunnel knows is written down. The gateway works without it too."""
+    try:
+        cmd("modprobe","zram")
+        if (block/"disksize").read_text().strip()!="0":return
+        (block/"disksize").write_text("256M")
+        cmd("mkswap","/dev/zram0");cmd("swapon","-p","100","/dev/zram0")
+    except (OSError,subprocess.SubprocessError):pass
+
 def serve(handler):
     fd=os.open("/dev/ttyS0",os.O_RDWR|os.O_NOCTTY)
     tty.setraw(fd)
@@ -235,4 +262,4 @@ def serve(handler):
 if __name__=="__main__":
     os.umask(0o077);RUN.mkdir(exist_ok=True,mode=0o700)
     rename("02:ca:1d:00:00:01",WAN);rename("02:ca:1d:00:00:02",LAN)
-    lockdown();serve(action)
+    lockdown();threading.Thread(target=spare_memory,daemon=True).start();serve(action)

@@ -2,7 +2,6 @@
 import collections
 import ctypes
 import datetime
-import fnmatch
 import hashlib
 import json
 import os
@@ -16,35 +15,54 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).absolute().parents[1]
+sys.path.append(str(ROOT.parent/"Claude-HostFiles"))
+import access
+
 OUT = ROOT / "shared/handoff"
 LIMIT = 25 * 1024 * 1024
 JUNK = set(".git node_modules .venv venv __pycache__ dist build target .next .cache out bin obj".split())
 PROTECTED = ("profiles","state","vm","logs","tools","media","shared","app/runtime")
-PRIVATE = set("claude-cage claude-novproxy antigravity-novproxy .ssh .aws .azure .gnupg .kube .docker .codex appdata windows programdata .config .claude".split())
-PATTERNS = ".env .env.* *.pem *.key *.p12 *.pfx *.jks id_rsa* id_ed25519* *secret* *credential* *.kdbx .netrc .npmrc .pypirc *.dpapi *.vhd* *.iso *.token".split()
-SECRET = re.compile(r"-----BEGIN [^\n]*PRIVATE KEY-----|(?<![a-z0-9])(?:gh[pousr]_|github_pat_|sk-(?:ant-|proj-)?|xox[baprs]-|AKIA)[\w-]{10,}|(?:password|passwd|api[_-]?key|access[_-]?key|secret|token|private[_-]?key)[\w-]*[\"']?\s*[:=]\s*[\"']?[^\s\"'{}$]{2,}|authorization\s*:\s*(?:bearer|basic)\s+\S+|://[^/\s@:]+:[^/\s@]+@", re.I)
+# Folders of the network programs and of keys. They are never a project and never part of a package.
+PRIVATE = set("claude-cage claude-novproxy antigravity-novproxy".split()) | access.KEY_FOLDERS
 PROMPT = "请手动打开 /mnt/CVMFILES/to-vm/ 中的 {name}，解压后阅读 HANDOFF.md 和源码包。完成后将成果、补丁和更新后的 HANDOFF.md 保存到 /mnt/CVMFILES/from-vm/ 的新批次目录。"
 
 
-def excluded(name):
+def excluded(name,directory=True):
+    """Why something is left out when a whole project is packed, or None."""
     lower = name.casefold()
-    if lower in PRIVATE or any(fnmatch.fnmatchcase(lower, pattern) for pattern in PATTERNS):
+    if lower in PRIVATE:
         return "sensitive-name"
-    if lower in JUNK:
+    if directory and lower in JUNK:
         return "excluded-directory"
-    if (not name or name.endswith((" ", ".")) or re.search(r'[<>:"/\\|?*\x00-\x1f]|~\d', name)
-            or os.path.isreserved(name) or SECRET.search(name)):
-        return "unsafe-name"
+    why = access.closed(name,directory)
+    if why:
+        return "unsafe-name" if why.code=="name" else "sensitive-name"
+    return "unsafe-name" if access.scan(name) else None
+
+
+def barred(name,directory=False):
+    """The same for a file the owner picked. There a folder called build or a list of accounts is a decision, no accident."""
+    why = access.closed(name,directory)
+    return name.casefold() in PRIVATE or bool(why and why.code!="maybe-keys") or bool(access.scan(name))
+
+
+def reserved(path):
+    """Where Windows and other programs keep their own data. Decided by the place, a project may have a folder of the same name."""
+    parts = [part.casefold() for part in path.parts[1:]]
+    if parts[:1] in (["windows"],["programdata"]) or path.is_relative_to(os.environ.get("SystemRoot",r"C:\Windows")):
+        return parts[0]
+    if parts[:1]==["users"] and len(parts)>2 and parts[2] in ("appdata",".config",".claude",".codex"):
+        return parts[2]
     return None
 
 
 def local(raw,tool=False):
     path = Path(raw)
-    blocked = PRIVATE-{"windows","appdata"} if tool else PRIVATE
     if (not re.match(r"^[A-Za-z]:[\\/]",os.fspath(raw)) or len(path.parts)<2 or
-            any(part.casefold() in blocked or ":" in part or part.endswith((".", " ")) or
+            any(part.casefold() in PRIVATE or ":" in part or part.endswith((".", " ")) or
                 re.search(r"~\d",part) or os.path.isreserved(part) for part in path.parts[1:]) or
-            ctypes.windll.kernel32.GetDriveTypeW(path.anchor) not in (2,3)):
+            ctypes.windll.kernel32.GetDriveTypeW(path.anchor) not in (2,3) or
+            reserved(path) and not (tool and reserved(path)!="programdata")):
         raise ValueError("path")
     for component in (*reversed(path.parents),path):
         if os.path.lexists(component) and component.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -54,19 +72,20 @@ def local(raw,tool=False):
 
 def source(raw):
     path = local(raw)
-    if ((ROOT/"tmp").is_relative_to(path) or any(excluded(part) for part in path.parts[1:]) or
+    if ((ROOT/"tmp").is_relative_to(path) or any(access.odd(part) or part.casefold()==".git" for part in path.parts[1:]) or
             any(path.is_relative_to(ROOT/name) for name in PROTECTED)
             or not path.is_dir()):
         raise ValueError("path")
     return path
 
 
-def plain(data):
+def plain(data,name=""):
+    """Text without control characters and without anything that looks like a real key or password."""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeError:
         return False
-    return not re.search(r"[\x00-\x08\x0b\x0e-\x1f]",text) and not SECRET.search(text)
+    return not re.search(r"[\x00-\x08\x0b\x0e-\x1f]",text) and not access.scan(text,name)
 
 
 def read_file(path,limit=LIMIT):
@@ -77,7 +96,7 @@ def read_file(path,limit=LIMIT):
         if not os.path.samestat(info,os.fstat(stream.fileno())):
             raise ValueError("changed")
         data = stream.read(limit+1)
-    return data if len(data)<=limit and plain(data) else None
+    return data if len(data)<=limit and plain(data,path.name) else None
 
 
 def mirror(folder,dest,skipped,git=None,tracked=None):
@@ -85,7 +104,7 @@ def mirror(folder,dest,skipped,git=None,tracked=None):
     candidates = []
     def visit(current):
         for entry in local(current).iterdir():
-            reason = "project-private" if any(entry==ROOT/name for name in PROTECTED) else excluded(entry.name)
+            reason = "project-private" if any(entry==ROOT/name for name in PROTECTED) else excluded(entry.name,entry.is_dir())
             if tracked and tracked.get(entry.relative_to(folder).as_posix(),"100644") not in ("100644","100755"):
                 reason="git-link"
             if not reason:
@@ -197,7 +216,7 @@ def git_inputs(repo,git):
     branch = "detached"
     if head.startswith("ref: "):
         ref = head[5:]
-        if not ref.startswith("refs/heads/") or any(excluded(part) for part in ref.split("/")):
+        if not ref.startswith("refs/heads/") or any(access.odd(part) for part in ref.split("/")):
             raise ValueError("ref")
         branch = ref[11:]
         if local(meta/ref).is_file():
@@ -246,15 +265,16 @@ def git_pack(repo,work,scratch,payload,skipped,executable):
         for row in git.files("ls-tree","-r","-z",commit):
             header,name = row.split("\t",1)
             mode,kind,oid = header.split()
-            reason = next((excluded(part) for part in name.split("/") if excluded(part)),None)
+            *above,last = name.split("/")
+            reason = next(filter(None,(*map(excluded,above),excluded(last,False))),None)
             if not reason and (kind!="blob" or mode not in ("100644","100755")):
                 reason = "git-link"
             if not reason:
-                if oid not in checked:
+                if (oid,name) not in checked:
                     size = int(git.run("cat-file","-s",oid))
-                    checked[oid] = ("over-25-MiB" if size>LIMIT else
-                                    None if plain(git.run("cat-file","blob",oid)) else "secret-opaque-or-linked")
-                reason = checked[oid]
+                    checked[oid,name] = ("over-25-MiB" if size>LIMIT else
+                                    None if plain(git.run("cat-file","blob",oid),last) else "secret-opaque-or-linked")
+                reason = checked[oid,name]
             if reason:
                 clean = False
                 if collect:
@@ -265,7 +285,7 @@ def git_pack(repo,work,scratch,payload,skipped,executable):
 
     clean,baseline = tree(head,True)
     commits = git.run("rev-list","--max-count=257",head).decode().splitlines()
-    clean = clean and len(commits)<=256 and all(plain(git.run("cat-file","commit",commit)) and
+    clean = clean and len(commits)<=256 and all(plain(git.run("cat-file","commit",commit),"commit.md") and
             (commit==head or tree(commit)[0]) for commit in commits)
     def set_index(entries):
         git.run("read-tree","--empty")
@@ -305,12 +325,12 @@ def git_pack(repo,work,scratch,payload,skipped,executable):
 def push(req,scratch):
     repo = source(req["projectPath"])
     fields = [req.get(key) or "" for key in ("task","notes")]
-    if any(len(value)>65536 or not plain(value.encode()) for value in fields):
+    if any(len(value)>65536 or not plain(value.encode(),"note.md") for value in fields):
         raise ValueError("unsafe description")
     supplied = ""
     if req.get("handoffFile"):
         path = local(req["handoffFile"])
-        if any(excluded(part) for part in path.parts[1:]) or any(path.is_relative_to(ROOT/name) for name in ("profiles","state","logs","vm")):
+        if barred(path.name) or any(path.is_relative_to(ROOT/name) for name in ("profiles","state","logs","vm")):
             raise ValueError("unsafe instructions")
         data = read_file(path,65536)
         if data is None:
@@ -367,7 +387,7 @@ def pull(req,scratch):
         for folder,dirs,files in os.walk(inbox):
             dirs[:] = [name for name in dirs if not excluded(name) and not (Path(folder)/name).lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT]
             for name in sorted(files):
-                if excluded(name):
+                if excluded(name,False):
                     continue
                 path = Path(folder)/name
                 if path.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:

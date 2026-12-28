@@ -7,6 +7,6 @@ After=cvm-proxy.service
 Type=notify
 ExecStart=/usr/bin/python3 -B /opt/cvm/link_guard.py
 ExecStopPost=-/usr/sbin/nft flush set inet cvm ws_forward
-TimeoutStartSec=12s
+TimeoutStartSec=22s
 TimeoutStopSec=4s
 Restart=no

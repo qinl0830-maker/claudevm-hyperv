@@ -95,3 +95,7 @@ ClaudeVM-install.dat
 .netrc
 .npmrc
 .pypirc
+
+# Folders of a stopped test run
+/多 会话 (*/
+/tmp*/

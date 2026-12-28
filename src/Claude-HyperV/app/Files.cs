@@ -12,7 +12,7 @@ namespace ClaudeVM {
   public const string Root = @"@ROOT@\Claude-HyperV";
   public static void Local(string path) {
    if(path!=null && path.Split('\\','/').Any(part=>part.Equals("Claude-NovProxy",StringComparison.OrdinalIgnoreCase)))throw new IOException("path-refused");
-   if (String.IsNullOrEmpty(path) || !Regex.IsMatch(path,@"^[A-Za-z]:\\") || path.IndexOf(':',2)>=0 || path.Contains("/") || path.Substring(3).Split('\\').Any(part=>part.EndsWith(".") || part.EndsWith(" ") || part.Equals("Claude-Cage",StringComparison.OrdinalIgnoreCase)) || !String.Equals(Path.GetFullPath(path),path,StringComparison.OrdinalIgnoreCase) || !new[]{DriveType.Fixed,DriveType.Removable}.Contains(new DriveInfo(path.Substring(0,3)).DriveType)) throw new IOException("path-refused");
+   if (String.IsNullOrEmpty(path) || !Regex.IsMatch(path,@"^[A-Za-z]:\\") || path.IndexOf(':',2)>=0 || path.Contains("/") || path.Substring(3).Split('\\').Any(part=>part.EndsWith(".") || part.EndsWith(" ")) || !String.Equals(Path.GetFullPath(path),path,StringComparison.OrdinalIgnoreCase) || !new[]{DriveType.Fixed,DriveType.Removable}.Contains(new DriveInfo(path.Substring(0,3)).DriveType)) throw new IOException("path-refused");
    for(string entry=path;entry!=null;entry=Path.GetDirectoryName(entry)) {
     if(Regex.IsMatch(Path.GetFileName(entry)??"",@"~[0-9]+(?:\.|$)"))throw new IOException("path-refused");
     try { if((File.GetAttributes(entry)&FileAttributes.ReparsePoint)!=0) throw new IOException("link-refused"); }

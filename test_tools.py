@@ -22,6 +22,7 @@ class LocalWire:
     def __exit__(self,*a):pass
     def bind(self,a):pass
     def listen(self,n):pass
+    def close(self):pass
     def settimeout(self,n):pass
     def accept(self):
         self.challenge=secrets.token_hex(32).encode()
@@ -55,6 +56,7 @@ class FakeConn:
 
 class Test(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, CVM_STRICT="1"))
         tmp=tempfile.TemporaryDirectory(dir=W)
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
@@ -94,6 +96,8 @@ class Test(unittest.TestCase):
         assert ORIGINAL_SHA.encode() in src
         src=src.replace(ORIGINAL_SHA.encode(),self.want.encode())
         exec(src,self.ctx)
+        # Linux file locks do not exist here. One session at a time is enough for these tests, test_collab.py has several.
+        self.ctx.update(QUEUE=self.root/'queue',fcntl=SimpleNamespace(flock=lambda *_:None,LOCK_EX=2,LOCK_NB=4,LOCK_SH=1))
         self.ctx.update(sys=SimpleNamespace(platform='linux'),os=SimpleNamespace(getuid=lambda:1000),Path=FakeFile,
             socket=SimpleNamespace(AF_VSOCK=40,SOCK_STREAM=1,VMADDR_CID_ANY=0,AF_INET=2,SOL_SOCKET=1,SO_BINDTODEVICE=25,
                  socket=lambda af,_: LocalWire() if af==40 else FakeConn()))
@@ -158,15 +162,19 @@ class Test(unittest.TestCase):
     def test_guest_plan(self):
         keys={x[0]:b"abc" for x in first_run.HELPERS}
         home=self.root/"user"
-        plan=first_run.plan(home,keys,keys)
-        self.assertEqual(len(plan),6)
-        self.assertEqual(len(first_run.plan(home,keys,["claude_window.py"])),2)
+        helpers=first_run.helpers
+        plan=helpers.wanted(home,keys,keys,None)
+        self.assertEqual(len(plan),2*len(first_run.HELPERS))
+        self.assertEqual(len(helpers.wanted(home,keys,["claude_window.py"],None)),2)
+        home.mkdir()
+        self.assertEqual(set(helpers.compare(home.resolve(),helpers.wanted(home.resolve(),keys,keys,None)).values()),{"new"})
         for path,data in plan.items():
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(data)
-        self.assertEqual(plan,first_run.plan(home,keys,keys))
+        plan=helpers.wanted(home.resolve(),keys,keys,None)
+        self.assertEqual(set(helpers.compare(home.resolve(),plan).values()),{"same"})
         path.write_bytes(b"conflict")
-        with self.assertRaises(ValueError):first_run.plan(home,keys,keys)
+        self.assertEqual(list(helpers.compare(home.resolve(),plan).values()).count("edited"),1)
     def test_pins_match(self):
         self.assertEqual({k:(v["url"],v["sha"]) for k,v in vf.CATALOG.items()}, self.ctx["_DOWNLOADS"])
     def test_cross_project(self):

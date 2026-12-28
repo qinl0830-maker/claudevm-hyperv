@@ -8,17 +8,99 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using System.Security.Cryptography;
 namespace ClaudeVM {
+ // Ordinary launcher only. Timings start before asking Windows for its worker.
+ // Record elapsed milliseconds against a fixed vocabulary, never guest messages,
+ // a selected profile, a window title, a command, an exception or a file name.
+ internal sealed class OpenTiming {
+  readonly Stopwatch elapsed=new Stopwatch();
+  readonly List<string> marks=new List<string>();
+  static readonly object writing=new object();
+  internal static string Log{get{return Path.Combine(Files.Root,@"logs\desktop-open-ms.log");}}
+  internal void Begin(bool retry){
+   lock(marks){
+    marks.Clear();elapsed.Restart();
+    marks.Add(DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ",System.Globalization.CultureInfo.InvariantCulture));
+    marks.Add(retry?"retry=0":"open=0");
+   }
+  }
+  internal void At(string stage){
+   switch(stage){
+    case "Worker":case "Profile":case "OpenWait":case "GWStart":case "SerialWait":
+    case "Seal":case "Probing":case "Admitted":case "WSStart":case "Again":
+    case "WSOffline":case "WSExit":case "TransferCheck":case "FinalExit":
+    case "Answers":case "Recheck":case "Ticket":case "Helper":break;
+    default:return;
+   }
+   lock(marks)if(elapsed.IsRunning&&marks.Count<40)marks.Add(stage+"="+elapsed.ElapsedMilliseconds);
+  }
+  internal void End(string result){
+   switch(result){
+    case "live":case "lost":case "closed":case "late":case "unpaired":case "refused":break;
+    default:result="interrupted";break;
+   }
+   string line;
+   lock(marks){
+    if(!elapsed.IsRunning)return;
+    elapsed.Stop();
+    line=String.Join(" ",marks)+" "+result+"="+elapsed.ElapsedMilliseconds+Environment.NewLine;
+   }
+   // Serialize disk access off the UI thread. An unavailable log cannot delay admission.
+   Task.Run(()=>Save(line));
+  }
+  static void Save(string line){
+   lock(writing)for(int attempt=0;attempt<6;attempt++)try{
+    string path=Log;Files.Local(path);
+    var old=new FileInfo(path);
+    if(old.Exists&&old.Length>65536){
+     string next=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+     using(var f=new FileStream(next,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+     using(var w=new StreamWriter(f,System.Text.Encoding.ASCII))w.Write(line);
+     try{File.Replace(next,path,null);}finally{if(File.Exists(next))File.Delete(next);}
+    }else File.AppendAllText(path,line,System.Text.Encoding.ASCII);
+    return;
+   }catch(IOException io){
+    int code=io.HResult&65535;
+    if((code!=32&&code!=33)||attempt==5)return;
+    System.Threading.Thread.Sleep(40);
+   }catch(UnauthorizedAccessException){return;}catch(System.Security.SecurityException){return;}
+  }
+ }
+ // The daily program. A double click ends in the Claude window: the machines, the fixed exit, the connection and
+ // the window come by themselves. Everything else is reached from the window or from the tray.
  internal class Desktop : System.Windows.Forms.Form {
   internal static bool Quick=true;
+#if FIXTURE
+  internal static Func<string,int> FixtureSend;
+  // Stands in for the elevated side, so the whole start can run without a permission prompt and without any machine.
+  internal static Func<object,Action<string>,Dictionary<string,object>> FixtureLink;
+  internal static Func<bool> FixtureFiles;
+  internal StartPage Page{get{return page;}}
+  internal SetupPage Setting{get{return setting;}}
+  internal OwnerTray Tray{get{return ownerTray;}}
+#endif
+  internal const string PasteHash="PASTE_DIGEST";
+  OwnerTray ownerTray;
   readonly Bridge link=new Bridge();
-  readonly Label note=new Label();
+  readonly StartPage page;
+  readonly bool straight;SetupPage setting;
+  readonly List<Entry.Ear> ears=new List<Entry.Ear>();
+  bool gone;
   readonly string action;
   readonly Timer monitor=new Timer{Interval=850};
+  readonly Stopwatch clock=Stopwatch.StartNew();
+  readonly OpenTiming timing=new OpenTiming();
+  readonly SessionKeeper keeper;
+  bool polling;
+  // The small window is open for something else than the start: switching off, or an update.
+  bool aside,ending;
   [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr h,int n);
   [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")]static extern bool IsIconic(IntPtr h);
   const string Dir=@"@ROOT@\Claude-HostFiles\view";
   internal static int Send(string mode){
+#if FIXTURE
+   if(FixtureSend!=null)return FixtureSend(mode);
+#endif
    using(var file=File.OpenRead(Dir+@"\window_host.py"))using(var hash=SHA256.Create()){
     if(BitConverter.ToString(hash.ComputeHash(file)).Replace("-","")!="HOST_DIGEST")return 18;
     using(var p=Process.Start(Bridge.FileProcess(@"view\window_host.py",mode))){
@@ -26,17 +108,63 @@ namespace ClaudeVM {
     }
    }
   }
+  // The same pairing key as the window helper. It is read inside this process and never passed on a command line.
+  internal static byte[] Pair(){
+   var pair=File.ReadAllBytes(Path.GetFullPath(Dir+@"\..\pair.bin"));
+   if(pair.Length!=32)throw new IOException();
+   return pair;
+  }
+  internal static string PasteRoute(){return Dir+@"\paste-route.txt";}
+  // A normal launch needs one selected name, not the management inventory.
+  // This is only a hint. InvokeDesk validates the name and Start-ClaudeVM
+  // rechecks the selection under the project lock before doing any work.
+  internal static string SelectedProfile(){
+   try{
+    string file=Path.Combine(Files.Root,@"state\active.txt");Files.Local(file);
+    using(var source=File.OpenRead(file)){
+     if(source.Length>128)return null;
+     using(var reader=new StreamReader(source, System.Text.Encoding.UTF8,true,128)){
+      var chars=new char[129];int n=reader.ReadBlock(chars,0,chars.Length);
+      if(n>128)return null;
+      string id=new string(chars,0,n).Trim();
+      if(System.Text.RegularExpressions.Regex.IsMatch(id,@"\A[A-Za-z0-9_-]{1,42}\z"))return id;
+     }
+    }
+   }catch(IOException){}catch(UnauthorizedAccessException){}
+   return null;
+  }
   static string SavedWindowSize(){
    try{
     string file=Path.Combine(Files.Root,@"state\desktop-resolution.txt");Files.Local(file);
     if(File.Exists(file)&&new FileInfo(file).Length<64){
      var mode=File.ReadAllText(file).Trim();
-     if(mode=="1366x768"||mode=="1920x1080"||mode=="1600x900")return mode;
+     if(mode=="auto"||mode=="1366x768"||mode=="1920x1080"||mode=="1600x900")return mode;
     }
    }catch(IOException){}catch(UnauthorizedAccessException){}
-   return "1600x900";
+   return "auto";
+  }
+  bool Exited{get{
+#if FIXTURE
+   if(FixtureLink!=null)return false;
+#endif
+   return link.Exited;
+  }}
+  Process Viewer{get{
+#if FIXTURE
+   if(FixtureLink!=null)return Process.GetCurrentProcess();
+#endif
+   return link.BoundViewer;
+  }}
+  void Connect(){
+#if FIXTURE
+   if(FixtureLink!=null)return;
+#endif
+   link.Connect();
   }
   static Process Existing(){
+#if FIXTURE
+   if(FixtureLink!=null)return null;
+#endif
    foreach(var name in new[]{"ClaudeView","ClaudeVM"})foreach(var p in Process.GetProcessesByName(name)){
     if(p.Id==Process.GetCurrentProcess().Id||p.SessionId!=Process.GetCurrentProcess().SessionId)continue;
     var title=p.MainWindowTitle;
@@ -44,63 +172,481 @@ namespace ClaudeVM {
    }
    return null;
   }
-  Task<Dictionary<string,object>> Request(object q){return Task.Run(()=>link.Run(q,delegate(string s){}));}
+  Task<Dictionary<string,object>> Request(object q){return Ask(q,false);}
+  // here: its progress belongs into the small window, whatever that shows just now.
+  Task<Dictionary<string,object>> Ask(object q,bool here){return Task.Run(()=>{
+   Action<string> progress=stage=>{
+    timing.At(stage);
+    try{if(IsHandleCreated&&!IsDisposed&&Visible&&(here||!aside))BeginInvoke((Action)(()=>page.Busy(StartPage.Step(stage),SessionWindow.Stage(stage))));}catch(InvalidOperationException){}
+   };
+#if FIXTURE
+   if(FixtureLink!=null)return FixtureLink(q,progress);
+#endif
+   return link.Run(q,progress);
+  });}
+  void OnNetwork(object sender,EventArgs args){keeper.Nudge();}
+  void OnPower(object sender,Microsoft.Win32.PowerModeChangedEventArgs args){if(args.Mode==Microsoft.Win32.PowerModes.Resume)keeper.Woke();}
+  async Task RestoreFiles(){
+   if(projectHost!=null&&!projectHost.HasExited)return;
+   recoveryBudget=2;
+   try{await StartFiles();}catch(Exception){/* The tray menu and management window still show the file service state. */}
+  }
   static bool OK(Dictionary<string,object> r){return r.ContainsKey("ok")&&true.Equals(r["ok"]);}
   FILE_METHODS
-  Desktop(string mode){
-   action=mode;Text="ClaudeVM";ClientSize=new Size(406,151);BackColor=Color.FromArgb(250,249,245);
+  Desktop(string mode):this(mode,false){}
+  // straight: the installer has just finished, and the first setup starts without another question.
+  Desktop(string mode,bool straight){
+   action=mode;this.straight=straight;Text=mode=="open"?"正在打开 Claude":"ClaudeVM";
+   double ui;using(var g=Graphics.FromHwnd(IntPtr.Zero))ui=Math.Max(1,g.DpiX/96.0);
+   AutoScaleMode=AutoScaleMode.None;FormBorderStyle=FormBorderStyle.None;
    Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);StartPosition=FormStartPosition.CenterScreen;
-   FormBorderStyle=FormBorderStyle.FixedDialog;ControlBox=false;
-   Controls.Add(new Label{Text="Claude",Font=new Font("Georgia",24),ForeColor=Color.FromArgb(178,79,48),Dock=DockStyle.Top,Height=81,TextAlign=ContentAlignment.BottomCenter});
-   note.Dock=DockStyle.Bottom;note.Height=63;note.Font=new Font("Microsoft YaHei UI",10);note.TextAlign=ContentAlignment.TopCenter;note.Text="正在核验固定出口和 DNS…";Controls.Add(note);
-   monitor.Tick+=delegate{if(link.Exited)Close();};
-   FormClosed+=delegate{monitor.Stop();projectHost=null;link.Dispose();};
+   ClientSize=new Size((int)(StartPage.Wide*ui),(int)(StartPage.High*ui));
+   page=new StartPage(ui,Shade.Dark()){Dock=DockStyle.Fill};BackColor=page.BackColor;Controls.Add(page);
+   page.Cancelled+=delegate{Dismiss();};
+   // Only the program behind the window answers a second start. The short helpers with other arguments do not.
+   if(action=="open"){ears.Add(new Entry.Ear("Shown",null));ears.Add(new Entry.Ear("Again",Reopened));}
+   keeper=new SessionKeeper(Request,()=>WatchHistory.Read(Path.Combine(Files.Root,@"logs\network-watch.log")),
+     ()=>clock.Elapsed.TotalSeconds,()=>DateTimeOffset.Now,RestoreFiles,
+     (title,text)=>{if(ownerTray!=null)ownerTray.Tell(title,text);});
+   monitor.Tick+=async delegate{
+    if(Exited){Close();return;}
+    if(polling)return;
+    polling=true;
+    try{await keeper.Step();}catch(Exception){/* The next tick sees an exited broker or a fresh state. */}finally{polling=false;}
+   };
+   System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged+=OnNetwork;
+   Microsoft.Win32.SystemEvents.PowerModeChanged+=OnPower;
+   FormClosed+=delegate{gone=true;timing.End("closed");monitor.Stop();foreach(var ear in ears)ear.Dispose();
+    System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged-=OnNetwork;
+    Microsoft.Win32.SystemEvents.PowerModeChanged-=OnPower;
+    if(ownerTray!=null)ownerTray.Dispose();projectHost=null;link.Dispose();};
+   FormClosing+=(o,e)=>{if(setting!=null&&!setting.Settled&&e.CloseReason==CloseReason.UserClosing){e.Cancel=true;setting.Quit();}};
    Shown+=Start;
   }
-  async void Start(object sender,EventArgs args){
+  protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);MenuLook.Corners(Handle);}
+  // Alt+F4 in the small window means that window, not the Claude window behind it.
+  protected override void WndProc(ref Message m){if(aside&&m.Msg==0x112&&(m.WParam.ToInt64()&0xFFF0)==0xF060){Dismiss();return;}base.WndProc(ref m);}
+  void Dismiss(){
+   if(!aside){Environment.ExitCode=4;Close();return;}
+   // An open question is answered with no. Work that has begun goes on: the machines finish switching off, the update reports later.
+   if(page.Decline())return;
+   if(ending)Close();else Hide();
+  }
+  // A second double click. The network is not asked again: nothing new is admitted, the same window only comes to the front.
+  void Reopened(){
+   if(gone||IsDisposed||ownerTray!=null&&Exited)return;
+   Entry.Answer();
+   if(Visible){if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;Activate();return;}
+   if(ownerTray!=null)ownerTray.Return();
+  }
+  internal static Action<ProcessStartInfo> Runner=start=>{using(var p=Process.Start(start)){}};
+  static void Run(ProcessStartInfo start){Runner(start);}
+  // ---- the small window once more, while Claude is open ----
+  bool Aside(string title,string line){
+   if(gone)return false;
+   if(aside){Raise();return false;}
+   aside=true;Text=title;page.Begin(line);return true;
+  }
+  void Raise(){if(!Visible)Show();if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;Activate();}
+  void Back(){aside=false;page.Begin();if(!gone)Hide();}
+  Task<int> Question(Trouble why,params string[] choices){Raise();return page.Ask(why.Heading,why.Words,choices);}
+  Task<int> Question(string heading,string text,params string[] choices){Raise();return page.Ask(heading,text,choices);}
+
+  // Closing the window leaves the machines on, so the next opening is quick. This one gives their memory back.
+  internal async void PowerOff(){
+   if(!Aside("安全关机","正在关机，请不要断开电源。"))return;
+   int answer=await Question("安全关机？","会关闭 Claude 和虚拟机，把占用的内存还给电脑。\n正在进行的任务会中断，请先等它们做完。\n下次双击图标会重新启动。","安全关机","取消");
+   if(gone)return;
+   if(answer!=0){Back();return;}
+   // Nothing may open the machines again from here on.
+   ending=true;monitor.Stop();keeper.Halt();page.Busy(0,"正在等待当前的检查结束…");
+   while(keeper.Opening){await Task.Delay(60);if(gone)return;}
+   for(;;){
+    page.Begin("正在关机，请不要断开电源。");page.Busy(0,"正在关闭 Claude…");
+    string code=await Order("stop");
+    if(gone)return;
+    if(code.Length==0)break;
+    answer=await Question(Trouble.Stopping(code),"再试一次","重新打开 Claude","关闭");
+    if(gone)return;
+    if(answer==1)Restart();
+    if(answer!=0){Finish(answer==1?0:1);return;}
+   }
+   page.Finished("已经安全关机，内存还给电脑了。");
+   await Task.Delay(Pause);
+   if(!gone)Finish(0);
+  }
+  internal static int Pause=2200;
+  // One order to the elevated side. Empty means done, otherwise the reason. The side itself may have ended with its window.
+  async Task<string> Order(string op){
    try{
-    var existing=Existing();
-    if(existing==null&&action=="desktop"){Fail("当前没有已连接的窗口。请从原工作台打开工作机桌面。");return;}
-    await Task.Run(()=>link.Connect());
-    if(existing!=null||action=="check"){
-     var reply=await Request(new{op="focus",mode=action,target=existing==null?0:existing.Id});
-     if(!OK(reply)){Fail("出口、DNS 或当前窗口未通过核验。已停止打开，请在「管理工作台」刷新状态并重新校验。");return;}
-     int result=Convert.ToInt32(((Dictionary<string,object>)reply["data"])["result"]);
-     if(result!=0){Environment.ExitCode=result;Fail(result==14?"Claude 未确认全屏或焦点。请检查虚拟机内的应用窗口。":result==13?"未找到 Claude 主窗口。请检查虚拟机内的应用。":"未能验证虚拟机窗口助手。请确认已启用独立窗口。");return;}
-     if(action!="check"){
-      existing.Refresh();var h=existing.MainWindowHandle;
-      if(IsIconic(h))ShowWindowAsync(h,9);SetForegroundWindow(h);
+    if(Exited){link.Dispose();Entry.Yield();await Task.Run(()=>Connect());}
+    var reply=await Ask(new{op=op},true);
+    return OK(reply)?"":SessionKeeper.CodeOf(reply);
+   }catch(System.ComponentModel.Win32Exception){return "Access";}catch(Exception){return "Failed";}
+  }
+
+  // The first connection between Claude and this PC once more. The other window leads through it, so this one makes room.
+  internal async void Rejoin(){
+   if(!Aside("重新接入这台电脑","虚拟机继续运行，里面的内容不受影响。"))return;
+   int answer=await Question("重新接入？","只有 Claude 一直读不到电脑上的文件时才需要。\n会先关闭 Claude 窗口，再打开后台管理。\n在那里的「高级设置」点「发送首次接入向导」。","开始接入","取消");
+   if(gone)return;
+   if(answer!=0){Back();return;}
+   ending=true;monitor.Stop();keeper.Halt();page.Busy(0,"正在关闭 Claude 窗口…");
+   while(keeper.Opening){await Task.Delay(60);if(gone)return;}
+   try{await Task.WhenAny(Request(new{op="view",act="close"}),Task.Delay(2500));}catch(Exception){/* It ends with this program. */}
+   if(gone)return;
+   link.Dispose();Entry.Yield();
+   try{Run(FirstUse.Background("--quick"));}catch(Exception){MessageBox.Show("没有打开接入窗口，可能是安装目录里少了文件。请用安装包更新一次。","ClaudeVM");}
+   Finish(0);
+  }
+
+  // Claude itself lives in the workstation and comes only from the signed source of its maker. The scripts over there check the
+  // way out, the key, the signature and the file as before. This only asks, shows and confirms.
+  internal async void CodeHelp(){
+   if(!Aside("Code 授权窗口","授权由你在 Claude 的窗口中完成。"))return;
+   string tag=Guid.NewGuid().ToString("N");bool asked=false,failed=false;
+   try{
+    int answer=await Question("Code 授权窗口","小窗被遮住时，可点「找回窗口」。\n如果一直空白，可以先用普通聊天，\n也可以重开客户端。批准后请勿重复操作。","找回窗口","重开客户端…","关闭");
+    if(!gone&&answer==1&&await Question("只重开 Claude 客户端？","进行中的任务会中断，请先保存草稿。\n虚拟机和线路保持运行，不退出账号。\n再次打开后可能需要你完成验证。","已保存，重开","取消")!=0)answer=2;
+    if(!gone&&(answer==0||answer==1)){
+     bool restart=answer==1;
+     page.Busy(1,restart?"正在请求 Claude 正常退出并重开…":"正在找回授权窗口…");
+     asked=true;string result=await CodeResult(restart,tag);
+     if(!gone){
+      if(result=="absent")await Question("未找到唯一的授权窗口","请回到 Code 页，点一次「显示窗口」。\n已经批准时请等待结果，无需再次批准。","知道了");
+      else if(result=="unsafe")await Question("无法安全重开","没有确认唯一的桌面主程序，或系统无法打开它。\n请先回到 Claude 查看，不要反复重开。","知道了");
+      else if(result=="busy")await Question("Claude 还在运行","未强制退出，也没有启动第二份客户端。\n请检查还有没有尚未完成的工作。","知道了");
+      else if(result!="started"&&result!="found")failed=true;
      }
-     Environment.ExitCode=0;Close();return;
     }
+   }catch(Exception){failed=true;}
+   if(asked&&!gone)try{await Request(new{op="view",act="code-done",tag=tag});}catch(Exception){}
+   if(failed&&!gone)await Question("没有收到窗口助手的确认","请检查显示连接和窗口助手版本。\n请先查看原窗口，勿重复批准。","知道了");
+   if(!gone)Back();
+  }
+  async Task<string> CodeResult(bool restart,string tag){
+   var timer=Stopwatch.StartNew();
+   if(!OK(await Request(new{op="view",act=restart?"reopen":"approval",tag=tag})))return "";
+   while(!gone&&timer.Elapsed.TotalSeconds<(restart?24:4)){
+    await Task.Delay(120);if(gone)break;
+    var reply=await Request(new{op="view"});if(!OK(reply))break;
+    var data=(Dictionary<string,object>)reply["data"];
+    string word=Word(data,"codeReply");
+    if(word.StartsWith(tag,StringComparison.Ordinal))return word.Substring(tag.Length);
+    if(Word(data,"state")!="live")break;
+   }
+   return "";
+  }
+  internal async void Renew(){
+   if(!Aside("更新虚拟机里的 Claude","只从 Claude 的官方签名源更新，经过你的固定出口。"))return;
+   bool left=false,broke=false;
+   try{
+    for(;;){
+     page.Begin("只从 Claude 的官方签名源更新，经过你的固定出口。");
+     Raise();var row=await Upkeep("desktop-check","");
+     if(gone)return;
+     string state=Word(row,"state"),now=Word(row,"installed"),target=Word(row,"target");
+     if(state=="current"){await Question("已经是最新版","虚拟机里的 Claude 是 "+now+"。","好");break;}
+     if(state!="available"){if(await Question(Refused(row),"再试一次","关闭")==0&&!gone)continue;break;}
+     int answer=await Question("Claude 有新版 "+target,"现在用的是 "+now+"。\n更新会先退出虚拟机里的 Claude。\n正在进行的任务会中断，请先保存草稿。","现在更新","以后再说");
+     if(gone)return;
+     if(answer!=0)break;
+     page.Busy(1,"正在退出虚拟机里的 Claude…");
+     string tag=Guid.NewGuid().ToString("N");
+     left=true;
+     if(!OK(await Request(new{op="view",act="quit",tag=tag}))||await QuitWord(tag)!="yes"){
+      if(gone)return;
+      await Request(new{op="view",act="show"});left=false;
+      if(await Question(ClaudeNews.Failed("close-app"),"再试一次","以后再说")==0&&!gone)continue;
+      break;
+     }
+     if(gone)return;
+     row=await Upkeep("desktop-install",Word(row,"ticket"));
+     if(gone)return;
+     state=Word(row,"state");
+     await Request(new{op="view",act="show"});left=false;
+     if((state=="updated"||state=="current")&&(Word(row,"installed")!=target||Word(row,"target")!=target))row=new Dictionary<string,object>{{"state","failed"},{"phase","readback"}};
+     else if(state=="updated"||state=="current"){await Question("已更新到 "+Word(row,"installed"),"已核对安装版本。正在尝试重新打开 Claude。","好");break;}
+     if(await Question(Refused(row),"再试一次","关闭")!=0||gone)break;
+    }
+   }catch(Exception){broke=true;}
+   if(broke&&!gone)await Question(ClaudeNews.Failed("interrupted"),"关闭");
+   if(gone)return;
+   if(left)try{await Request(new{op="view",act="show"});}catch(Exception){}
+   Back();
+  }
+  static string Word(Dictionary<string,object> row,string name){object value;return row.TryGetValue(name,out value)?value as string??"":"";}
+  static Trouble Refused(Dictionary<string,object> row){
+   string code=Word(row,"code");
+   return code.Length==0?ClaudeNews.Failed(Word(row,"phase")):new Trouble{Heading="没有检查成功",Words=RecoveryPlan.Explain(code)+"。\n现在的版本照常能用，过一会儿再试。"};
+  }
+  async Task<string> QuitWord(string tag){
+   for(int i=0;i<125&&!gone;i++){
+    var reply=await Request(new{op="view"});
+    if(OK(reply)){string word=Word((Dictionary<string,object>)reply["data"],"quit");if(word.StartsWith(tag,StringComparison.Ordinal))return word.Substring(tag.Length);}
+    await Task.Delay(200);
+   }
+   return ""; // Never install without a positive answer from this session.
+  }
+  // Starts one step of the update and waits for its end. The network watch uses the same lock for a moment now and then.
+  internal static int Beat=2000;
+  async Task<Dictionary<string,object>> Upkeep(string op,string ticket){
+   var clock=Stopwatch.StartNew();Dictionary<string,object> row=null;string code="";
+   page.Busy(1,ClaudeNews.Doing(op=="desktop-install"?"installing":"checking","",""));
+   while(!gone&&clock.Elapsed.TotalSeconds<30){
+    var reply=op=="desktop-install"?await Ask(new{op=op,ticket=ticket},true):await Ask(new{op=op},true);
+    if(OK(reply)){row=(Dictionary<string,object>)reply["data"];break;}
+    code=SessionKeeper.CodeOf(reply);if(code!="Busy")break;
+    await Task.Delay(Beat);
+   }
+   // Without an answer the step may still have begun. Asking for the state changes nothing over there.
+   bool sure=row!=null;int silent=0;string job=sure?Word(row,"ticket"):"";
+   while(!gone&&(row==null||ClaudeNews.Going(Word(row,"state")))&&clock.Elapsed.TotalMinutes<60){
+    if(row!=null){string phase=Word(row,"phase");page.Busy(phase=="download"?2:Word(row,"state")=="installing"&&phase.Contains("install")?3:1,ClaudeNews.Doing(Word(row,"state"),phase,Word(row,"target")));}
+    else if(code=="Busy")break;
+    await Task.Delay(Beat);
+    var reply=await Ask(new{op="desktop-state"},true);
+    if(OK(reply)){
+     silent=0;row=(Dictionary<string,object>)reply["data"];
+     if(job.Length!=0&&Word(row,"ticket")!=job){sure=false;code="";break;}
+     job=Word(row,"ticket");
+     if(!sure&&!ClaudeNews.Going(Word(row,"state")))break; // it never began
+     sure=true;
+    }else if(++silent>20){code=SessionKeeper.CodeOf(reply);sure=false;break;}
+   }
+   if(sure&&row!=null&&!ClaudeNews.Going(Word(row,"state")))return row;
+   return new Dictionary<string,object>{{"state","failed"},{"phase","interrupted"},{"code",sure?"":code}};
+  }
+  void Restart(){Entry.Yield();Run(new ProcessStartInfo(Application.ExecutablePath){WorkingDirectory=Application.StartupPath,UseShellExecute=false});}
+  // Claude did not open. Says why, what usually causes it and what helps. True means: go through the whole start again.
+  async Task<bool> Cure(string code){
+   var why=await Why(code);
+   for(;;){
+    var choices=new List<string>{"再试一次","后台管理","关闭"};bool heals=why.Remedy.Length!=0;
+    // A timeout with a running desktop can recover without ending the user's work.
+    bool keep=heals&&why.Order=="stop";
+    if(heals)choices.Insert(keep?1:0,why.Remedy);
+    int answer=await page.AskWith(Trouble.Closed,why.Heading,why.Words,choices.ToArray());
+    if(gone)return false;
+    if(answer==(heals&&!keep?1:0))return true;
+    if(!heals)answer++;
+    if(answer==3)return false;
+    if(answer==2){
+     try{Entry.Yield();Run(FirstUse.Background());}catch(Exception){why.Words="后台管理没有打开，可能是安装目录里少了文件。\n请用安装包更新一次。";}
+     continue;
+    }
+    if(keep){
+     int confirm=await page.ConfirmStop(Trouble.Closed);
+     if(gone)return false;
+     if(confirm!=1)continue;
+    }
+    page.Begin();page.Busy(0,why.Order=="stop"?"正在关闭虚拟机…":SessionWindow.Stage("GWRestart"));
+    string result=await Order(why.Order);
+    if(gone)return false;
+    page.Begin();
+    if(result.Length==0)return true;
+    var after=await Why("Serial"); // a gateway may still be silent when the workstation has gone
+    why=result=="Power"&&after.Order=="gateway-restart"&&why.Order=="stop"?after:why.Order=="stop"?Trouble.Stopping(result):Trouble.Of(result);
+   }
+  }
+  // Only the silent gateway has two answers, and the states of the machines decide which one.
+  async Task<Trouble> Why(string code){
+   if(code=="GatewayCheckSilent")code="Serial";
+   if(code=="DesktopCheckSilent")code="WSSerial";
+   if(code!="Serial")return Trouble.Of(code);
+   try{
+    var status=await Request(new{op="status"});
+    if(OK(status)){var data=(Dictionary<string,object>)status["data"];return Trouble.Of(code,Word(data,"WS"),Word(data,"GW"));}
+   }catch(Exception){}
+   return Trouble.Of(code);
+  }
+  // Says in this window what is missing. True means: try again.
+  async Task<bool> Again(string heading,string text){
+   for(;;){
+    int answer=await page.Ask(heading,text,"再试一次","查看网络和虚拟机","关闭");
+    if(gone||answer!=1)return !gone&&answer==0;
+    try{Entry.Yield();Run(FirstUse.Background());}catch(Exception){text="后台管理没有打开，可能是安装目录里少了文件。请用安装包更新一次。";}
+   }
+  }
+  void Finish(int code){Environment.ExitCode=code;Close();}
+  async void Start(object sender,EventArgs args){
+   for(;;){
+    string problem;
+    try{
+     if(action=="open"&&!FirstUse.Installed())await Prepare();else await Open();
+     return;
+    }catch(System.ComponentModel.Win32Exception e){problem=e.NativeErrorCode==1223?"denied":"blocked";}
+     catch(Exception){problem="failed";}
+    timing.End("interrupted");
+    if(gone)return;
+    link.Dispose();
+    bool more=problem=="denied"?await page.Ask("需要你同意一次","Windows 询问时请点「是」，才能启动虚拟机。\n没有同意之前，不会打开 Claude，也不会联网。","再试一次","关闭")==0:
+     await Again("Claude 还没有打开",problem=="blocked"?"检查程序没有启动，可能被安全软件拦住了。\n请看看它的提示，再试一次。":"检查没有完成，所以没有打开，也没有联网。");
+    if(gone)return;
+    if(!more){Finish(problem=="denied"?1223:1);return;}
+   }
+  }
+  // Only before the first use. This window shows the whole setup.
+  async Task Prepare(){
+   var run=SetupRun.Current(); // it may still go on since the window was here last
+   if(run==null&&!straight){
+    bool begun=FirstUse.Begun();
+    int answer=await page.Ask(begun?"上次还没有准备完":"第一次使用，先准备一次",
+     "填好你的固定 IP 线路，剩下的会自动安装并核对出口。\n没有做完时，再双击图标就能接着来。\n准备好以后，双击图标就直接进入 Claude。",begun?"继续准备":"开始准备","以后再说");
+    if(gone)return;
+    if(answer!=0){Finish(4);return;}
+   }
+   double ui=page.Width/(double)StartPage.Wide;var middle=new Point(Left+Width/2,Top+Height/2);
+   Text="正在准备 Claude";setting=new SetupPage(ui,Shade.Dark()){Dock=DockStyle.Fill};
+   ClientSize=new Size((int)(SetupPage.Wide*ui),(int)(SetupPage.High*ui));
+   var area=Screen.FromPoint(middle).WorkingArea;
+   Location=new Point(Math.Max(area.Left,Math.Min(area.Right-Width,middle.X-Width/2)),Math.Max(area.Top,Math.Min(area.Bottom-Height,middle.Y-Height/2)));
+   Controls.Add(setting);setting.BringToFront();page.Visible=false;
+   int code=await setting.Go(run);
+   if(gone)return;
+   // The setup has connected Claude with this computer as well, so it opens now, as it will every day.
+   // Where that was not possible, the other window leads through the connection.
+   if(code==0&&FirstUse.Connected())Restart();
+   else if(code==0){Entry.Yield();Run(FirstUse.Background("--quick"));}
+   Finish(code);
+  }
+  // One extra, complete check only for a timed-out reading. Keep the same
+  // approved worker, pin the name and display settings, never restart a VM.
+  internal static async Task<Dictionary<string,object>> CheckOpening(
+    Func<Task<Dictionary<string,object>>> check,Func<Task> pause,Func<bool> cancelled){
+   var result=await check();
+   if(cancelled()||OK(result))return result;
+   string code=SessionKeeper.CodeOf(result);
+   if(code!="GatewayCheckSilent"&&code!="DesktopCheckSilent")return result;
+   await pause();
+   if(cancelled())return result;
+   return await check();
+  }
+  async Task WaitForCheck(){
+   timing.At("Recheck");
+   page.Busy(2,"暂时没收到检查结果，正在重新核对线路…");
+   await Task.Delay(1200);
+  }
+  async Task Open(){
+   page.Busy(0,"正在准备…");
+   var existing=Existing();
+   if(existing==null&&action=="desktop"){
+    int answer=await page.Ask("Claude 还没有打开","先打开 Claude，才能显示虚拟机的完整桌面。","打开 Claude","关闭");
+    if(gone)return;
+    if(answer==0)Restart();Finish(answer==0?0:1);return;
+   }
+   if(existing!=null&&action=="open"&&!FirstUse.Connected()){
+    int helper=await Task.Run(()=>Send("check"));
+    if(gone)return;
+    // Nobody answers over there: the first connection is still going on in the other window.
+    if(helper==11){Front(existing.MainWindowHandle);Finish(0);return;}
+    if(helper==0||helper==13||helper==14)FirstUse.Remember();
+   }
+   if(existing==null&&action=="open")timing.Begin(false);
+   Entry.Yield();
+   await Task.Run(()=>Connect());
+   timing.At("Worker");
+   if(existing!=null||action=="check"){await Reach(existing);return;}
+   var name=SelectedProfile();
+   if(name==null){
     var status=await Request(new{op="status"});
     if(!OK(status))throw new IOException();
-    var name=(string)((Dictionary<string,object>)status["data"])["active"];
-    if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[A-Za-z0-9_-]{1,42}\z"))throw new IOException();
-    if(Existing()!=null)throw new IOException();
-    var opened=await Request(new{op="open",name=name,resolution=SavedWindowSize()});
-    if(!OK(opened))throw new IOException();
-    note.Text="正在连接项目文件和 Claude 窗口…";
-    bool ready=false;try{ready=await StartFiles();}catch{}
-    Hide();monitor.Start();
-    if(!ready&&!link.Exited)MessageBox.Show("项目文件连接未确认，请在「接入工作台」检查文件服务，首次使用请发送接入向导。","ClaudeVM");
-    Environment.ExitCode=0;
-   }catch(System.ComponentModel.Win32Exception e){if(e.NativeErrorCode==1223){Environment.ExitCode=1223;Close();}else Fail("未能启动本地验证进程。");}
-   catch{Fail("未能完成连接验证。请在原工作台检查当前出口和工作机状态。");}
+    name=(string)((Dictionary<string,object>)status["data"])["active"];
+   }
+   if(!System.Text.RegularExpressions.Regex.IsMatch(name,@"\A[A-Za-z0-9_-]{1,42}\z"))throw new IOException();
+   if(Existing()!=null)throw new IOException();
+   string resolution=SavedWindowSize();
+   for(;;){
+    timing.At("Profile");
+    var opened=await CheckOpening(()=>Request(new{op="open",name=name,resolution=resolution}),WaitForCheck,()=>gone);
+    if(gone)return;
+    if(OK(opened))break;
+    timing.End("refused");
+    if(!await Cure(SessionKeeper.CodeOf(opened))){if(!gone)Finish(1);return;}
+    timing.Begin(true);
+    page.Busy(1,"正在重新检查…");
+   }
+   timing.At("Ticket");
+   keeper.Admitted(name,resolution);
+   page.Busy(4,"正在打开 Claude…");
+   var files=FilesReady();
+   string seen=await Appeared();
+   timing.End(seen);
+   if(gone)return;
+   if(seen=="closed"){Finish(0);return;}
+   if(seen=="unpaired"){
+    int answer=await page.Ask("还差最后一步","让虚拟机里的 Claude 和这台电脑连起来，只需要做一次。\n已经连过的话，点「再试一次」。","去连接","再试一次","以后再说");
+    if(gone)return;
+    link.Dispose();Entry.Yield();
+    if(answer==0)Run(FirstUse.Background("--quick"));else if(answer==1)Restart();
+    Finish(0);return;
+   }
+   // From here on Claude is on the screen. Whatever fails now must not take it away again.
+   Handover();monitor.Start();Environment.ExitCode=0;
+   try{ownerTray=new OwnerTray(Viewer,Icon,Request,Close,PowerOff,Renew,Rejoin,CodeHelp);ownerTray.Follow();}catch(Exception){/* The window works without the menu. */}
+   if(!await files&&!gone&&ownerTray!=null)ownerTray.Tell("暂时不能读写电脑上的文件","其他功能可以正常用。点这里查看原因。",()=>ownerTray.Background());
   }
-  void Fail(string msg){if(Environment.ExitCode==0)Environment.ExitCode=1;MessageBox.Show(this,msg,"ClaudeVM",MessageBoxButtons.OK,MessageBoxIcon.Warning);Close();}
+  async Task<bool> FilesReady(){
+#if FIXTURE
+   if(FixtureFiles!=null)return FixtureFiles();
+#endif
+   try{return await StartFiles();}catch(Exception){return false;}
+  }
+  // This window stays until the picture of Claude is really there, or until the Claude window itself explains what is wrong.
+  internal const string Slow="虚拟机里的 Claude 还在启动，请稍等…";
+  async Task<string> Appeared(){
+   var clock=Stopwatch.StartNew();bool slow=false;
+   while(!gone&&clock.Elapsed.TotalSeconds<95){
+    if(Exited)return "closed";
+    if(Form.ActiveForm==this)Entry.Yield();
+    if(!slow&&clock.Elapsed.TotalSeconds>10){slow=true;page.Busy(4,Slow);}
+    var reply=await Request(new{op="view"});
+    if(!OK(reply))return "closed";
+    var view=(Dictionary<string,object>)reply["data"];
+    string state=(string)view["state"];int helper=Convert.ToInt32(view["helper"]);
+    if(state=="none"||state=="closing")return "closed";
+    if(state=="connecting"){if(helper==11&&!FirstUse.Connected())return "unpaired";}
+    else{if(state=="live"&&helper==0)timing.At("Helper");if(helper==0||helper==13||helper==14)FirstUse.Remember();return state;}
+    await Task.Delay(120);
+   }
+   return "late";
+  }
+  void Handover(){
+   IntPtr target=IntPtr.Zero;
+   try{var viewer=Viewer;viewer.Refresh();target=viewer.MainWindowHandle;}catch(InvalidOperationException){}
+   // Somebody who went on working in another program is not interrupted.
+   if(Form.ActiveForm==this&&target!=IntPtr.Zero)SetForegroundWindow(target);
+   Hide();
+  }
+  static void Front(IntPtr window){if(IsIconic(window))ShowWindowAsync(window,9);SetForegroundWindow(window);}
+  // The desktop of the workstation is open in the background window, or the whole desktop was asked for.
+  async Task Reach(Process existing){
+   var reply=await Request(new{op="focus",mode=action,target=existing==null?0:existing.Id});
+   if(gone)return;
+   int result=OK(reply)?Convert.ToInt32(((Dictionary<string,object>)reply["data"])["result"]):1;
+   if(result==0){if(action!="check"){existing.Refresh();Front(existing.MainWindowHandle);}Finish(0);return;}
+   string text=!OK(reply)?"固定出口没有通过检查。":
+    result==14?"Claude 已经打开，但没有铺满窗口。\n请关闭这个窗口，再双击桌面图标。":
+    result==13?"虚拟机已经连上，但 Claude 没有打开。\n请再双击一次桌面图标。":"虚拟机里的窗口助手没有应答。\n请在虚拟机里重新运行接入向导，再打开 Claude。";
+   await page.Ask("Claude 还没有打开",text,"知道了");
+   if(!gone)Finish(result);
+  }
   [STAThread]static int Main(string[] args){
    try{
     foreach(var key in new[]{"TMP","TEMP"})Environment.SetEnvironmentVariable(key,Files.Root+@"\tmp");
     if(args.Length==4&&args[0]=="--worker"){Bridge.Broker(args);return 0;}
-    if(args.Length>1||(args.Length==1&&args[0]!="--desktop"&&args[0]!="--check"))return 2;
+    bool straight=args.Length==1&&args[0]=="--setup",open=args.Length==0||straight;
+    if(args.Length>1||(!open&&args[0]!="--desktop"&&args[0]!="--check"))return 2;
     bool first;
-    using(var single=new System.Threading.Mutex(true,@"Local\ClaudeViewEntry",out first)){
-     if(!first&&Existing()==null)return 3;
+    using(var single=new System.Threading.Mutex(true,Entry.Prefix+"Entry",out first)){
+     if(!first&&open){
+      var found=Entry.Again(single,8000);
+      if(found!=Entry.Found.First)return found==Entry.Found.Shown?0:3;
+     }else if(!first&&Existing()==null)return 3;
      Application.EnableVisualStyles();
-     Application.Run(new Desktop(args.Length==0?"open":args[0].Substring(2)));
-     return Environment.ExitCode;
+     Application.Run(new Desktop(open?"open":args[0].Substring(2),straight));
     }
+    return Environment.ExitCode;
    }catch{return 1;}
   }
  }

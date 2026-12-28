@@ -7,7 +7,7 @@
 }
 
 function Write-DesktopConfig($folder,[guid]$id,[string]$mode,[string]$server,[string]$existingFolder,[switch]$ExistingOnly){
- if($id -eq [guid]::Empty -or $mode -cnotin @('1600x900','1920x1080','1366x768','fullscreen')){throw 'Invalid desktop settings'}
+ if($id -eq [guid]::Empty -or $mode -cnotin @('auto','1600x900','1920x1080','1366x768','fullscreen')){throw 'Invalid desktop settings'}
  $file=[IO.Path]::Combine($folder,"vmconnect.rdp.$($id.ToString('D')).config")
  [ClaudeVM.Files]::Local($file)
  if(!$ExistingOnly){[void][IO.Directory]::CreateDirectory($folder)}

@@ -6,7 +6,7 @@ BASE=f.BASE
 DEV=BASE/'dev'
 APP=f.VM/'app'
 LIVE=APP/'ClaudeVM.exe'
-ENTRY=BASE.parent/'Claude 一键启动.exe'
+ENTRY=APP/'Claude 一键启动.exe'
 WIN=Path(os.environ['SystemRoot'])
 FX=WIN/'Microsoft.NET/Framework64/v4.0.30319'
 NAMES='Desktop.cs Bridge.cs SessionWindow.cs WatchHistory.cs Files.cs UserGuide.cs Desktop.xaml'.split()
@@ -42,7 +42,7 @@ def build():
         lib='Microsoft.Virtualization.Client.'+name
         refs.append(WIN/'Microsoft.NET/assembly/GAC_64'/lib/'v4.0_10.0.0.0__31bf3856ad364e35'/(lib+'.dll'))
     opts=['/reference:'+str(p) for p in refs+['System.Security.dll','System.Drawing.dll','System.Xaml.dll','System.Web.Extensions.dll']]
-    compile_exe(job,'ClaudeVM.exe',opts+['/resource:Desktop.xaml,Desktop.xaml',*NAMES[:-1],APP/'NetworkForm.cs',APP/'Login.cs'])
+    compile_exe(job,'ClaudeVM.exe',opts+['/resource:Desktop.xaml,Desktop.xaml',*NAMES[:-1],APP/'NetworkForm.cs',APP/'Theme.cs',APP/'Login.cs'])
     info=dict(build_id=job.name,source_sha256=fingerprint(src),artifact=sha(job/'ClaudeVM.exe'),state='built',tested=False)
     save(job,info)
     return info
@@ -92,7 +92,7 @@ def worker(job,info,action):
             entry=recognized(ENTRY,'Launcher.exe')
         if deploy or diff:
             title={'rollback':'恢复稳定版工作台','deploy':'发布工作台版本'}.get(action,'测试工作台代码')
-            note='将更新一键启动程序，下次启动时切换工作台。工作台包含需要管理员权限的组件。' if deploy else '候选代码将在 Windows 当前用户权限下运行，具备该用户的文件和网络访问权限。'
+            note='将更新 Claude-HyperV\\app 里的「Claude 一键启动.exe」，双击它就切换工作台。工作台包含需要管理员权限的组件。' if deploy else '候选代码将在 Windows 当前用户权限下运行，具备该用户的文件和网络访问权限。'
             if not confirm(title,note+' 仅批准已审查的代码。版本 '+job.name,diff or '使用已核对的稳定版源码或程序。'):
                 info.update(state='cancelled')
                 return

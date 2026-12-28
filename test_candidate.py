@@ -1,6 +1,6 @@
 """Additional candidate checks. No real Claude account, VM or network calls."""
 from pathlib import Path
-import json, re, sys, tempfile
+import contextlib, json, re, sys, tempfile
 from unittest import TestCase
 from unittest.mock import patch
 from types import SimpleNamespace
@@ -43,24 +43,29 @@ class Candidate(TestCase):
         with tempfile.TemporaryDirectory(dir=ROOT) as folder:
             home=Path(folder)
             (home/".config/Claude").mkdir(parents=True)
+            (home/".local/share/cvm-hostfiles").mkdir(parents=True)
+            home=home.resolve()
             bundle={x[0]:b"test" for x in first_run.HELPERS}
-            bundle["windows_files.py"]=b"sample"
+            bundle["windows_files.py"]=b'KEY=bytes.fromhex("'+b"0"*64+b'")'
             # Simulate a helper exiting before its startup check.
             with patch.object(first_run,"unpack",return_value=bundle), \
                  patch.object(first_run.os,"getuid",return_value=1000,create=True), \
                  patch.object(first_run.os,"umask"), \
                  patch.object(first_run.subprocess,"run",return_value=SimpleNamespace(returncode=0)), \
-                 patch.object(first_run.subprocess,"Popen",return_value=SimpleNamespace(
+                 patch.object(first_run.helpers,"alone",lambda home:contextlib.nullcontext()), \
+                 patch.object(first_run.helpers.os,"fchmod",create=True), \
+                 patch.object(first_run.helpers,"stop"), \
+                 patch.object(first_run.helpers.subprocess,"Popen",return_value=SimpleNamespace(
                      wait=lambda timeout:1,poll=lambda:1)):
-                with self.assertRaisesRegex(ValueError,"助手启动未完成"):
-                    first_run.install(home,bundle)
+                with self.assertRaisesRegex(ValueError,"已恢复为原来的助手"):
+                    first_run.install(home,{x[0] for x in first_run.HELPERS})
             self.assertFalse([x for x in home.rglob("*") if x.is_file()])
 
     def test_integrated_actions(self):
         dom=ET.parse(SRC/"Claude-HyperV/app/Desktop.xaml")
         self.assertEqual(len(dom.findall(".//*[@Name='Pair']")),1)
         self.assertIn('Button("Pair"',(FILES/"quick/Desktop.cs").read_text('utf8'))
-        self.assertIn('FormBorderStyle.FixedSingle',(FILES/"view/SessionWindow.in").read_text('utf8'))
+        self.assertIn('FormBorderStyle.Sizable',(FILES/"view/SessionWindow.in").read_text('utf8'))
 
     def test_safe_artifact(self):
         for path in SRC.rglob('*'):

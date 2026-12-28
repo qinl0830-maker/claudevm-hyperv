@@ -109,12 +109,40 @@ def seed_files():
     files={"meta-data":"instance-id: cvm-ws-noble-01\nlocal-hostname: cvm-work\n",
            "user-data":"#cloud-config\n"+yaml.safe_dump(cloud,sort_keys=False),
            "network-config":yaml.safe_dump(network,sort_keys=False),"control.py":ROOT/"gateway/control.py"}
-    for n in ("bootstrap.sh","install-apps.sh","work.py","cvm-work.service","cvm-apps.service","cvm-ws-bootstrap.service"):
+    for n in ("bootstrap.sh","session-guard.sh","install-apps.sh","first-desktop.sh","first_packages.py","first_look.py","work.py","cvm-work.service","cvm-apps.service","cvm-ws-bootstrap.service"):
         files[n]=w/n
+    # Pin the updater to the exact deployment network. Do not generate or change network settings.
+    link=network["ethernets"]["cvmws0"]
+    gateway=link["routes"][0]["via"]
+    import ipaddress
+    if not ipaddress.IPv4Address(gateway).is_private or link["nameservers"]["addresses"]!=[gateway]:
+        raise ValueError("unexpected workstation network")
+    update=(w/"desktop_update.py").read_text("utf-8")
+    if update.count("__GATE_ADDR__")!=1:
+        raise ValueError("missing update policy reference")
+    files["desktop_update.py"]=update.replace("__GATE_ADDR__",gateway)
+    compile(files["desktop_update.py"],"desktop_update.py","exec")
     for n in ("key.asc","claude-desktop.deb","verified.json"):files[n]=M/"claude-apt"/n
     moz,_=pgpy.PGPKey.from_blob((M/"mozilla-desktop-signing.asc").read_bytes())
     if str(moz.fingerprint)!=MOZILLA_FP:raise ValueError("Mozilla apt key fingerprint")
     files["mozilla.asc"]=M/"mozilla-desktop-signing.asc"
+    files.update(desktop_files())
+    # The desktop packages, compared here with the signed lists. The workstation does it again with the lists of its own day.
+    from ws_packages import check,file_name
+    store=M/"ws-packages"
+    for row in check(store):files["packages/"+file_name(row)]=store/"files"/file_name(row)
+    return files
+
+def desktop_files():
+    """What the session disc and the transfer disc would set up later, each with a restart. Their own commands and files, unchanged."""
+    from bloom_media import contents
+    from session_media import files as session
+    transfer=contents(True);steps=yaml.safe_load(transfer["user-data"])["bootcmd"]
+    if [step[:-1] for step in steps]!=[["sh","-ec"]]*2:raise ValueError("unexpected steps of the transfer disc")
+    files={name:step[2]+"\n" for name,step in zip(("first-theme.sh","first-folders.sh"),steps)}
+    for source,names in ((session(),("repair-session.sh","session_io.py","exfat-fuse.deb","cvm-xrdp-desktop","desktop-home.py")),
+                         (transfer,("cvm-background.svg","desktop_clipboard.py"))):
+        for name in names:files[name]=source[name]
     return files
 
 def build():

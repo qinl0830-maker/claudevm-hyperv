@@ -1,0 +1,98 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="ClaudeVM  ·  开始" Width="878" Height="632" MinWidth="690" MinHeight="476"
+ Background="#F8F7F4" Foreground="#28251F" WindowStartupLocation="CenterScreen"
+ UseLayoutRounding="True" TextOptions.TextFormattingMode="Display" FontFamily="Microsoft YaHei UI" FontSize="14">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="BorderBrush" Value="#D9D5CC"/>
+   <Setter Property="Padding" Value="17,9"/><Setter Property="MinHeight" Value="38"/>
+   <Setter Property="Background" Value="#FFFEFB"/><Setter Property="Foreground" Value="#342F29"/>
+   <Setter Property="Template"><Setter.Value>
+    <ControlTemplate TargetType="Button">
+     <Border x:Name="Surface" BorderThickness="1" BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="8">
+      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <ControlTemplate.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#A6492D"/></Trigger>
+      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#544338"/></Trigger>
+      <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".78"/></Trigger>
+      <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".51"/></Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Note" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="#6D685F"/><Setter Property="FontSize" Value="13"/><Setter Property="TextWrapping" Value="Wrap"/>
+   <Setter Property="LineHeight" Value="21"/>
+  </Style>
+  <Style x:Key="Line" TargetType="TextBlock" BasedOn="{StaticResource Note}">
+   <Setter Property="Foreground" Value="#48443C"/><Setter Property="Margin" Value="0,5,12,5"/>
+  </Style>
+ </Window.Resources>
+ <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+  <Grid Margin="32,21,32,20" MaxWidth="940">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <DockPanel Margin="0,0,0,18">
+    <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#756E63" FontSize="12" Text="1.1   /   本地预览版"/>
+    <TextBlock FontFamily="Georgia" FontSize="30" Foreground="#342A23" Text="ClaudeVM"/>
+   </DockPanel>
+   <Border Grid.Row="1" Background="#F5E8DB" CornerRadius="16" Padding="25,22,20,23" BorderThickness="1" BorderBrush="#EAD9CB">
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width=".41*"/></Grid.ColumnDefinitions>
+     <StackPanel VerticalAlignment="Center">
+      <TextBlock FontWeight="SemiBold" FontSize="24" Text="查看项目，批量修改文档"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#644E3E" Margin="0,9,0,0" LineHeight="23">查看文件夹里的文件类型和大小，或一次修改多份 Word、Excel 和 PowerPoint 文件。先预览，再导出副本。</TextBlock>
+      <WrapPanel Margin="0,13,0,0">
+       <Button Name="Desk" Content="打开文件工作台" Background="#A64529" Foreground="White" BorderBrush="#A64529" Margin="0,4,10,0"/>
+       <Button Name="Project" Content="查看项目概况" Margin="0,4,10,0"/>
+       <Button Name="Review" Content="演练写回与撤销" Margin="0,4,0,0"/>
+      </WrapPanel>
+     </StackPanel>
+     <Viewbox Grid.Column="1" MaxHeight="139" Margin="12,0,0,0" IsHitTestVisible="False">
+      <Canvas Width="216" Height="142" ClipToBounds="True">
+       <Path Fill="#B75D3F" Data="M15,40 Q15,32 23,32 L73,32 L85,45 L190,45 Q198,45 198,53 L188,117 L29,118 Z"/>
+       <Border Canvas.Left="38" Canvas.Top="12" Width="70" Height="100" CornerRadius="5" Background="#FFFEFB" BorderBrush="#D3B299" BorderThickness="1" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform><RotateTransform Angle="-14"/></Border.RenderTransform>
+        <StackPanel Margin="11"><TextBlock FontFamily="Georgia" FontWeight="Bold" Foreground="#435E7D" FontSize="19" Text="W"/><Path Stroke="#BBC4CF" StrokeThickness="2" Data="M0,7 H42 M0,15 H34 M0,23 H42 M0,31 H26"/></StackPanel>
+       </Border>
+       <Border Canvas.Left="82" Canvas.Top="4" Width="68" Height="104" CornerRadius="5" Background="#FFFEFB" BorderBrush="#D3B299" BorderThickness="1" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform><RotateTransform Angle="3"/></Border.RenderTransform>
+        <StackPanel Margin="10"><TextBlock Foreground="#77567F" FontSize="19" FontFamily="Georgia" FontWeight="Bold" Text="X"/><Path Stroke="#BBA6C0" StrokeThickness="1.2" Data="M0,6 H43 V30 H0 Z M0,14 H43 M0,22 H43 M13,6 V30 M28,6 V30"/></StackPanel>
+       </Border>
+       <Border Canvas.Left="131" Canvas.Top="18" Width="61" Height="94" CornerRadius="5" Background="#FFFDF9" BorderBrush="#D3B299" BorderThickness="1" RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform><RotateTransform Angle="14"/></Border.RenderTransform>
+        <StackPanel Margin="10"><TextBlock Foreground="#AB4629" FontSize="19" FontFamily="Georgia" FontWeight="Bold" Text="P"/><Path Fill="#DA9373" Data="M1,26 V16 H8 V26 Z M13,26 V6 H20 V26 Z M25,26 V12 H32 V26 Z"/></StackPanel>
+       </Border>
+       <Path Fill="#D67D59" Data="M18,77 Q16,67 27,67 L90,67 L103,80 L194,80 Q205,80 202,91 L194,125 Q192,133 182,133 L41,133 Q32,133 30,125 Z"/>
+       <Path Stroke="#FFF5E9" StrokeThickness="3" StrokeEndLineCap="Round" StrokeStartLineCap="Round" Data="M94,105 H128 M118,95 L128,105 L118,115"/>
+      </Canvas>
+     </Viewbox>
+    </Grid>
+   </Border>
+   <Border Grid.Row="2" Margin="0,16,0,0" Background="#FFFEFC" BorderBrush="#E4E1DA" BorderThickness="1" CornerRadius="16" Padding="24,17,24,17">
+    <StackPanel>
+     <DockPanel>
+      <Button Name="Refresh" DockPanel.Dock="Right" Content="重新检查" Padding="12,5" MinHeight="30" FontSize="13"/>
+      <TextBlock Text="在隔离桌面中使用 Claude" FontWeight="SemiBold" FontSize="19" VerticalAlignment="Center"/>
+     </DockPanel>
+     <TextBlock Margin="0,8,0,9" Style="{StaticResource Note}">需要静态公网 IPv4、SOCKS5，以及启用 TUN 的 VPN 或受支持的 HTTPS 订阅。</TextBlock>
+     <Border BorderBrush="#ECE8E1" BorderThickness="0,1,0,1" Padding="0,7,0,7">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+       <TextBlock Name="Platform" Style="{StaticResource Line}" Text="正在检查系统组件…"/>
+       <TextBlock Name="HyperV" Grid.Column="1" Style="{StaticResource Line}"/>
+       <TextBlock Name="Virtual" Grid.Row="1" Style="{StaticResource Line}"/>
+       <TextBlock Name="Sandbox" Grid.Row="1" Grid.Column="1" Style="{StaticResource Line}"/>
+      </Grid>
+     </Border>
+     <DockPanel Margin="0,13,0,0">
+      <Button DockPanel.Dock="Right" Name="Setup" Content="打开安装向导" IsEnabled="False" Margin="12,0,0,0" VerticalAlignment="Center"/>
+      <TextBlock Style="{StaticResource Note}" Name="Advice" VerticalAlignment="Center" Text="正在读取本机安装条件。"/>
+     </DockPanel>
+    </StackPanel>
+   </Border>
+   <TextBlock Name="State" Grid.Row="3" Margin="1,12,1,0" Style="{StaticResource Note}" Text="文件工作台可离线使用，无需安装虚拟机。"/>
+  </Grid>
+ </ScrollViewer>
+</Window>

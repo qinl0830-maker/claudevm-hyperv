@@ -110,49 +110,40 @@ class Distribution(unittest.TestCase):
 
 class HostExec(unittest.TestCase):
     def test_host_mode_and_guardrails(self):
-        import tempfile, time
-        hf = SRC / "Claude-HostFiles"
-        sys.path.insert(0, str(hf))
+        # Host execution is never a virtual project. Keep all original guard assertions
+        # against an opted-in, registered directory without executing host commands.
+        import tempfile
+        sys.path.insert(0, str(SRC / "Claude-HostFiles"))
         import files as hf_files
         import project_shell as ps
+        import grants
 
         with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
-            tpath = Path(tmp)
-            proj_dir = tpath / "projects"
+            base = Path(tmp)
+            proj_dir = base / "Projects"
             proj_dir.mkdir()
-            work_dir = tpath / "any_drive_folder"
-            work_dir.mkdir()
-            jobs_dir = tpath / "jobs"
-            with patch.object(hf_files, "PROJECTS", proj_dir), \
-                 patch.object(ps, "JOBS_DIR", jobs_dir), \
-                 patch.object(ps, "SHELL_DIR", tpath):
-                info = ps.dispatch("projects")
-                self.assertIn("host", info["projects"])
-                self.assertEqual(info["projects"]["host"]["mode"], "host_exec")
-
-                r = ps.dispatch("run", project="host", cwd=str(work_dir), command="Write-Output 'HOST_OK'")
-                jid = r["job_id"]
-                st = None
-                for _ in range(50):
-                    st = ps.dispatch("status", job_id=jid)
-                    if st["state"] in ("completed", "failed", "error"):
-                        break
-                    time.sleep(0.1)
-                self.assertEqual(st["state"], "completed", st)
-                self.assertEqual(st["exit_code"], 0)
-                self.assertIn("HOST_OK", st["stdout"])
-
+            with patch.object(hf_files, "PROJECTS", proj_dir), patch.object(hf_files,"BASE",base/"Bridge"), patch.object(hf_files,"VM",base/"Claude-HyperV"), \
+                 patch.object(ps, "JOBS_DIR", base/"jobs"), patch.object(ps,"SHELL_DIR",base/"shell"), \
+                 patch.object(ps.ctypes.windll.shell32, "IsUserAnAdmin", return_value=0), \
+                 patch.object(ps.subprocess, "Popen", side_effect=AssertionError):
+                self.assertNotIn("host", ps.dispatch("projects")["projects"])
+                host = grants.create_project("host")
+                grants.set_host_requests(host, True)
+                work_dir = "sub"
+                (host / work_dir).mkdir()
+                (base/"Claude-HyperV/state").mkdir(parents=True) # the folder that is in use, wherever it is. A name alone says nothing
+                (base/"Claude-HyperV/state/WS.id").touch()
                 for bad_cwd, bad_cmd in [
                     (str(work_dir), "netsh interface ip show config"),
                     (str(work_dir), "Stop-VM -Name WS"),
                     (str(work_dir), "Stop-Process -Name mihomo -Force"),
                     (str(work_dir), "Start-Process cmd -Verb RunAs"),
-                    (str(work_dir), r"Get-Content D:\Claude-HyperV\state\WS.id"),
+                    (str(work_dir), rf"Get-Content '{base}\Claude-HyperV\state\WS.id'"),
                     (str(work_dir), r'Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"'),
                     (r"C:\Claude-HyperV", "dir"),
                 ]:
                     with self.assertRaises(ValueError, msg=bad_cmd):
-                        ps.dispatch("run", project="host", cwd=bad_cwd, command=bad_cmd)
+                        ps.dispatch("run", project="host", execution="host", cwd=bad_cwd, command=bad_cmd)
 
 
 if __name__ == "__main__":

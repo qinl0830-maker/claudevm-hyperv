@@ -9,7 +9,7 @@ from uuid import UUID
 import yaml
 
 from route_core import LAN, ROOT, config, entry, new_identity, protect, start
-from subscription import clean, download, hostname, ipv4, nodes, port, resolve, word
+from subscription import SubscriptionError, clean, download, hostname, ipv4, nodes, port, resolve, word
 
 PORTS = {"vpn":18444, "subscription":18445}
 KIND = "guided-route-v1"
@@ -110,8 +110,10 @@ def cli():
         url=json.loads(sys.stdin.buffer.readline(16384).decode("utf-8-sig"))
         try:
             raw=download(url)
+        except SubscriptionError as exc:
+            return exc.code
         except Exception:
-            return 2
+            return 1
         try:
             catalog=nodes(raw)
         except (ValueError, TypeError, UnicodeError, yaml.YAMLError):

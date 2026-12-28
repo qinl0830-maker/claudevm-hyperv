@@ -35,7 +35,7 @@ class Keys:
         self.previous=P(x.XSetErrorHandler(self.callback))
         self.ctrl,self.right,self.shift,self.v=[x.XKeysymToKeycode(self.d,U(k)) for k in (0xffe3,0xffe4,0xffe1,118)]
         if not all((self.ctrl,self.right,self.shift,self.v)):raise ValueError('键盘映射不可用')
-        self.window=0;self.pending=0;self.deadline=0;self.stuck=0
+        self.window=0;self.pending=0;self.deadline=0;self.stuck=0;self.receiving=0
         if C.sizeof(P)!=8:raise ValueError("需要 64 位工作机")
         self.next_check=0;self.last=0
     def active(self):
@@ -89,10 +89,12 @@ class Keys:
             # Never retain any key except the single passive Ctrl+V accelerator.
             if press.keycode!=self.v or press.state & 255 not in MASKS:continue
             self.x.XUngrabKeyboard(self.d,U(0));self.x.XFlush(self.d)
+            # An attachment is on its way for the previous press. Another press now would paste something older.
+            if now<self.receiving:continue
             if self.window and self.active()==self.window and not self.pending and now-self.last>.30:
                 self.pending=self.window;self.deadline=now+1.6
         if self.pending:
-            if now>self.deadline or self.active()!=self.pending:self.pending=0;return True
+            if now>self.deadline or now<self.receiving or self.active()!=self.pending:self.pending=0;return True
             if self.down(self.v):return True
             mask=C.c_uint();a=U();b=U();coords=[C.c_int() for _ in range(4)]
             if not self.x.XQueryPointer(self.d,self.root,C.byref(a),C.byref(b),*[C.byref(q) for q in coords],C.byref(mask)):return True
@@ -129,6 +131,10 @@ def read_exact(s,n):
         out.extend(chunk)
     return bytes(out)
 def unpack(body):
+    if body[:1]==b'T':
+        data=body[1:]
+        if not 0<len(data)<=262144 or b'\0' in data or not safe_content(data):raise ValueError()
+        return data.decode('utf8'),[]
     if body[:1]==b'I' and body[1:9]==b'\x89PNG\r\n\x1a\n':return body[1:],[]
     if body[:1]!=b'F' or not 1<=body[1]<=10:raise ValueError()
     files=[];seen=set();pos=2
@@ -140,13 +146,14 @@ def unpack(body):
         seen.add(name.casefold());files.append((name,body[pos:pos+size]));pos+=size
     if pos!=len(body):raise ValueError()
     return None,files
-def receive_attachment(s,k,active,apply):
+def receive_attachment(s,k,active,apply,begin=lambda:None):
     challenge=read_exact(s,32)+os.urandom(32)
     target=active()
     flag=b'Y' if target else b'N'
     s.sendall(challenge[32:]+flag+tag(k,b'guest'+challenge+flag))
     n=struct.unpack('!I',read_exact(s,4))[0]
     if n>LIMIT or (n and not target):raise ValueError()
+    if n:begin()
     data=read_exact(s,n)
     digest=hashlib.sha256(data).digest()
     if not hmac.compare_digest(read_exact(s,32),tag(k,b'body'+challenge+digest)):raise ValueError()
@@ -170,10 +177,14 @@ class Selection:
     def lost(self,*args):self.current=None
     def publish(self,mime,data):
         class Entry(C.Structure):_fields_=[('target',C.c_char_p),('flags',C.c_uint),('info',C.c_uint)]
-        entry=Entry(mime,0,0)
-        if not self.g.gtk_clipboard_set_with_data(self.clip,C.byref(entry),1,self.get,self.clear,None):raise ValueError()
-        self.current=(data,entry)
+        formats=(mime,b'text/plain;charset=utf-8',b'text/plain') if mime==b'UTF8_STRING' else (mime,)
+        entries=(Entry*len(formats))(*(Entry(fmt,0,0) for fmt in formats))
+        if not self.g.gtk_clipboard_set_with_data(self.clip,entries,len(entries),self.get,self.clear,None):raise ValueError()
+        self.current=(data,entries,time.monotonic())
         return self.current
+    def forget(self):
+        # Whatever was pasted before must not appear again while something new is being received.
+        if self.current and time.monotonic()-self.current[2]>1:self.g.gtk_clipboard_clear(self.clip)
     def expire(self,record):
         if self.current is record:self.g.gtk_clipboard_clear(self.clip)
         return False
@@ -191,15 +202,21 @@ def install_receiver(keys,folder,GLib):
         return False
     for d in cache.glob('batch-*'):
         if d.is_dir() and not d.is_symlink():clean(d)
-    def in_ui(fn):
-        done=threading.Event();out=[]
+    def in_ui(fn,unsure=None):
+        # A step that was given up never runs later. One that had begun may have happened, so the answer is unsure.
+        lock=threading.Lock();done=threading.Event();out=[];state=['waiting']
         def run():
-            try:
-                if not done.is_set():out.append(fn())
+            with lock:
+                if state[0]!='waiting':return False
+                state[0]='begun'
+            try:out.append(fn())
             finally:done.set()
             return False
-        GLib.idle_add(run);done.wait(2);done.set()
-        return out[0] if out else None
+        GLib.idle_add(run);done.wait(2)
+        with lock:
+            if out:return out[0]
+            begun=state[0]=='begun';state[0]='given up'
+        return unsure if begun else None
     def apply(target,item):
         image,files=item;batch=None
         if files:
@@ -211,11 +228,14 @@ def install_receiver(keys,folder,GLib):
                 uris.append(p.as_uri())
             data=('\r\n'.join(uris)+'\r\n').encode();mime=b'text/uri-list'
             GLib.timeout_add_seconds(600,clean,batch)
+        elif isinstance(image,str):
+            data=image.encode('utf8');mime=b'UTF8_STRING'
         else:data=image;mime=b'image/png'
         def deliver():
             if keys.active()!=target or any(keys.down(q) for q in (keys.ctrl,keys.right,keys.shift,keys.v)):return b'F'
             keys.pending=0
-            record=selection.publish(mime,data)
+            try:record=selection.publish(mime,data)
+            except ValueError:return b'F'
             GLib.timeout_add_seconds(30,selection.expire,record)
             keys.bind(0);keys.x.XSync(keys.d,0)
             try:
@@ -225,16 +245,19 @@ def install_receiver(keys,folder,GLib):
                 keys.x.XSync(keys.d,0);keys.last=time.monotonic()
                 return b'K'
             finally:keys.bind(keys.active())
-        result=in_ui(deliver) or b'F'
-        return result
+        # F: certainly not pasted. U: nobody can tell, so Windows asks the user to look instead of trying again.
+        return in_ui(deliver,b'U') or b'F'
+    def begin():
+        keys.receiving=time.monotonic()+12;in_ui(selection.forget)
     def serve():
         while True:
             s,_=server.accept()
             with s:
                 try:
                     s.settimeout(12)
-                    receive_attachment(s,k,lambda:in_ui(keys.active),apply)
+                    receive_attachment(s,k,lambda:in_ui(keys.active),apply,begin)
                 except Exception:pass
+                finally:keys.receiving=0
     threading.Thread(target=serve,daemon=True).start()
 
 
