@@ -181,7 +181,11 @@ class Lab:
 
     def start(self):
         flags = dict(creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL, cwd=self.base)
-        self.host = subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", str(self.base/"host.py"), "--workbench", self.channel], stdout=subprocess.PIPE, stderr=self.log, **flags)
+        # On Windows patch.dict can restore an empty Git config value in
+        # os.environ while dropping it from the process environment block.
+        # Launch with the complete test environment, including empty values.
+        self.host = subprocess.Popen([sys.executable, "-I", "-B", "-X", "utf8", str(self.base/"host.py"), "--workbench", self.channel],
+                                     env=os.environ.copy(), stdout=subprocess.PIPE, stderr=self.log, **flags)
         for line in self.host.stdout:
             if line.strip() == b"listening": break
         else:

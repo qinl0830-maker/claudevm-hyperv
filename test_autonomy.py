@@ -236,6 +236,20 @@ class Inside(Work):
 
     def test_git(self):
         if not shutil.which("git"): self.skipTest("no git")
+        # Git for Windows opens NUL read/write at startup, even for --version.
+        # Some Windows Server images deny that device to AppContainers. Verify
+        # the independent OS denial AND Git's refusal before reporting that
+        # unavailable prerequisite. Never skip this test on desktop Windows.
+        if sys.getwindowsversion().product_type != 1:
+            device = self.do("cmd.exe /d /c 'echo READY >nul'; exit $LASTEXITCODE")
+            if device["state"] == "failed" and device["exit_code"] == 1:
+                self.assertIn("access is denied", device["stderr"].lower(), device)
+                denied = self.do("git --version; exit $LASTEXITCODE")
+                self.assertEqual(("offline", "failed", 128), (denied["execution"], denied["state"], denied["exit_code"]), denied)
+                self.assertIn("could not open '/dev/null' for reading and writing: Permission denied", denied["stderr"], denied)
+                self.assertFalse((self.p/".git").exists())
+                self.assertEqual([], self.asked)
+                self.skipTest("Windows Server denied NUL in AppContainer; git --version failed closed, no host fallback")
         (self.p/"a.txt").write_text("1\n"); row = self.do("git init -q; git add -A; git commit -qm 一; git branch b; git log --oneline --all | Measure-Object -Line | ForEach-Object Lines; git status --short")
         self.assertEqual(("completed", "1"), (row["state"], row["stdout"].strip()), row); (self.p/"a.txt").write_text("2\n")
         self.assertIn("a.txt", self.do("git status --short")["stdout"]); self.assertIn("2", self.do("git commit -qam 二; git rev-list --count HEAD")["stdout"])

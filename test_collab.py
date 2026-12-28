@@ -180,14 +180,22 @@ class Together(Base):
         # A fixed sleep cannot guarantee overlap on a busy Windows machine.
         self.call("write_file", path="一/a.md", text="改", expected="new")
         project = self.projects/"一"
+        # Use the granted folder explicitly. The readiness signal must not depend
+        # on a particular PowerShell provider, profile or module load time.
         job = self.call("project_command", action="run", project="一", execution="host",
                         shell="powershell", timeout_sec=45,
-                        command="Set-Content ready 1; while(!(Test-Path proceed)){ Start-Sleep -Milliseconds 50 }")
+                        command="$ErrorActionPreference='Stop'; "
+                                "$go=[IO.Path]::Combine($env:PROJECT_ROOT,'proceed'); "
+                                "[IO.File]::WriteAllText([IO.Path]::Combine($env:PROJECT_ROOT,'ready'),'1'); "
+                                "while(![IO.File]::Exists($go)){ [Threading.Thread]::Sleep(50) }")
         try:
             end = time.monotonic()+20
             while not (project/"ready").exists():
-                self.assertLess(time.monotonic(), end)
+                state = self.call("project_command", action="status", job_id=job["job_id"])
+                self.assertNotEqual(state.get("stage"), "done", state)
+                self.assertLess(time.monotonic(), end, state)
                 time.sleep(.05)
+            self.assertEqual("running", self.call("project_command", action="status", job_id=job["job_id"])["state"])
             self.assertIn("正在运行命令", self.review("一", "undo", "*").get("error", ""))
             self.assertTrue((project/"a.md").exists())
         finally:

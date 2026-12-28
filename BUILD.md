@@ -99,6 +99,8 @@ python -B src/Claude-HostFiles/view/test_view.py
 
 测试使用模拟出口、模拟 DNS 和模拟防火墙结果。测试地址只用于本地比较，不能作为实际出口配置。GitHub Actions 安装测试依赖需要网络。工作流会在临时目录编译并校验引导程序，不执行双机部署或发布操作。
 
+部分 Windows Server 镜像禁止 AppContainer 打开系统空设备 NUL。[Git for Windows 启动时会打开该设备](https://github.com/git-for-windows/git/blob/main/setup.c#L2162-L2173)。仅当服务器上的系统命令和受限 Git 都明确报告拒绝访问，且未切换成本机执行时，测试才将受限 Git 提交标记为跳过。Windows 10/11 桌面端仍需在隔离环境里完成真实的 Git 初始化、提交和历史查询。标准模式的跨项目测试另行验证 Git、Python 和 Node.js。
+
 ## 2. 准备运行环境
 
 下文以仓库旁的 `inputs` 为依赖目录。请从空目录开始，只放入需要的依赖。构建程序会复制指定工具目录中的内容。不要指向正在使用的 Python 环境、用户主目录或已部署的虚拟机目录。
