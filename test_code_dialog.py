@@ -90,6 +90,25 @@ class OpenLatency(unittest.TestCase):
         self.view.clients=lambda: [item(1,active=True)] if self.seconds>=2.75 else []
         self.assertEqual(b'Y',self.view.act(b'O'))
         self.launch.assert_not_called()
+    def test_only_remainder_of_cold_start_grace(self):
+        self.age=2.65
+        dispatch=[]
+        self.launch.side_effect=lambda: dispatch.append(self.seconds)
+        self.assertEqual(b'Y',self.view.act(b'O'))
+        self.launch.assert_called_once_with()
+        self.assertAlmostEqual(dispatch[0],.35)
+    def test_existing_process_gets_its_own_restore_interval(self):
+        self.age=2.65
+        self.process.return_value={733:1}
+        self.view.clients=lambda: [item(1,active=True)] if self.seconds>=2.5 else []
+        self.assertEqual(b'Y',self.view.act(b'O'))
+        self.launch.assert_not_called()
+    def test_client_begins_restoring_during_grace(self):
+        self.age=2.8
+        self.process.side_effect=lambda: {734:1} if self.seconds>=.15 else {}
+        self.view.clients=lambda: [item(1,active=True)] if self.seconds>=1.5 else []
+        self.assertEqual(b'Y',self.view.act(b'O'))
+        self.launch.assert_not_called()
     def test_existing_process_restoring_not_opened_twice(self):
         self.process.return_value={731:1}
         self.view.clients=lambda: [item(1,active=True)] if self.seconds>=1.5 else []
