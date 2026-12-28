@@ -100,13 +100,16 @@ namespace ClaudeVM {
    Console.WriteLine("END");
   }
   static void Resize(){
+   int before=Links();
    On(()=>{w.WindowState=FormWindowState.Normal;w.Size=new Size(1101,760);});
-   bool ok=Until(9000,()=>Links()==2&&Phase()=="Live");
-   Size area=Size.Empty;On(()=>area=w.ClientSize);
-   var last=Events("connected").Last();
-   Check("拉伸后画面换成新尺寸（"+last["width"]+"x"+last["height"]+"）",ok&&(int)last["width"]==(area.Width&~3)&&(int)last["height"]==area.Height);
-   Thread.Sleep(2300);
-   Check("一次拉伸只换一次画面",Links()==2);
+   Thread.Sleep(3100);
+   bool fits=false;
+   On(()=>{var rdp=Field<Control>(w,"client");fits=rdp.Visible&&rdp.Size==DisplayFit.Remote(w.ClientSize);});
+   Check("没有动态分辨率通道时画面也填满新尺寸",fits);
+   Check("调整窗口不重建桌面连接",Links()==before&&Phase()=="Live");
+   On(()=>w.Size=new Size(990,680));
+   Thread.Sleep(2600);
+   Check("再次拉伸也保留原会话",Links()==before&&Phase()=="Live");
   }
   static void Minimise(){
    int before=Links();
