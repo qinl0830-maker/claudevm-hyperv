@@ -170,7 +170,8 @@ class Report(Folder):
 
     @classmethod
     def git(cls, *args):
-        return subprocess.run(["git", "-C", str(cls.repo), "-c", "core.autocrlf=false", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args], check=True, capture_output=True).stdout.decode()
+        return subprocess.run(["git", "-C", str(cls.repo), "-c", "core.autocrlf=false", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args],
+                              env=os.environ.copy(), check=True, capture_output=True).stdout.decode()
 
     @classmethod
     def commit(cls):

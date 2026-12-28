@@ -10,6 +10,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -127,6 +128,9 @@ class Check:
         self.version = self.read(next(n for n in self.product if n.endswith(VERSION))).decode("utf-8-sig").strip()
 
     def git(self, *args, **more):
+        # Windows can drop empty GIT_CONFIG_VALUE_n entries from the native
+        # environment while restoring a test context. Pass the complete mapping.
+        more.setdefault("env", os.environ.copy())
         return subprocess.run(["git", "-c", "core.quotepath=false", "-C", str(self.source), *args], check=True, capture_output=True, **more).stdout
 
     def blobs(self, wanted):
