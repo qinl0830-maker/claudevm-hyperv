@@ -1,4 +1,4 @@
-"""Read-only desktop maintenance disc for the 1.6 release. No boot or autorun."""
+"""Read-only desktop maintenance disc. No boot or autorun."""
 from datetime import datetime, timezone
 import hashlib
 from pathlib import Path

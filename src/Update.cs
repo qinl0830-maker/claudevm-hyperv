@@ -15,7 +15,7 @@ namespace ClaudeVM.Setup {
  // Replaces the programs of an existing installation in place. Virtual machines, projects, network lines, the
  // saved login and the pairing are never opened for writing here. Every replaced file is kept for going back.
  internal static partial class Launcher {
-  internal const string Release="1.6";
+  internal const string Release="1.7";
   const string Store="更新备份",Journal="进行中.txt",Undoing="退回中.txt",Patch="ClaudeVM-update.dat";
   static readonly string[] Kept={@"Claude-HyperV\tools\",@"Claude-HyperV\media\",@"Claude-HyperV\state\"};
   const string ClientDisc=@"Claude-HyperV\ClaudeDesktop.iso";

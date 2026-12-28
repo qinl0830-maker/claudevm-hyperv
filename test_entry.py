@@ -76,7 +76,7 @@ class OneEntry(unittest.TestCase):
 
     def test_one_number_everywhere(self):
         number = text(APP / "version.txt").strip()
-        for name, said in ((SRC / "Update.cs", 'Release="%s"'), (APP / "Desktop.xaml", '"%s 正式修订版"'), (FILES / "quick/WatchHistory.cs", '"ClaudeVM %s ·'), (build.ROOT / "README.md", "**%s 正式修订版**")):
+        for name, said in ((SRC / "Update.cs", 'Release="%s"'), (APP / "Desktop.xaml", '"%s 研发版"'), (FILES / "quick/WatchHistory.cs", '"ClaudeVM %s ·'), (build.ROOT / "README.md", "**%s 研发版**"), (build.ROOT / "ACCEPTANCE.md", "## %s 研发版")):
             self.assertIn(said % number, text(name), name.name)
             self.assertNotIn(number + " 候选版", text(name), name.name)
 
