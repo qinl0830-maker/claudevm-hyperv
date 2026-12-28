@@ -4,8 +4,9 @@
 自备固定公网 IPv4。ClaudeVM 在联网前核对 IP 和 DNS，运行中定期复查。</p>
 
 <p align="center">
+  <strong><a href="https://github.com/qinl0830-maker/claudevm-hyperv/releases/download/v1.7.0/ClaudeVM-Setup.exe">下载 Windows x64 安装包 · 1.7</a></strong> ·
+  <a href="docs/使用指南.md#安装与首次设置">首次设置</a> ·
   <a href="ACCEPTANCE.md#出口变化与断连测试">断网测试</a> ·
-  <a href="docs/使用指南.md#从源码到第一次使用">首次设置</a> ·
   <a href="docs/使用指南.md#打开-windows-项目">本机项目</a> ·
   <a href="docs/使用指南.md#常见问题">常见问题</a>
 </p>
@@ -41,11 +42,13 @@
 
 ## 开始使用
 
-ClaudeVM **1.7 正式版**　[下载源码](https://github.com/qinl0830-maker/claudevm-hyperv/archive/refs/heads/main.zip) · [发行记录](https://github.com/qinl0830-maker/claudevm-hyperv/releases)
+ClaudeVM **1.7 正式版**　[联网安装包](https://github.com/qinl0830-maker/claudevm-hyperv/releases/download/v1.7.0/ClaudeVM-Setup.exe) · [完整源码](https://github.com/qinl0830-maker/claudevm-hyperv/releases/download/v1.7.0/ClaudeVM-1.7-source.zip) · [SHA-256](https://github.com/qinl0830-maker/claudevm-hyperv/releases/download/v1.7.0/SHA256.txt) · [发行说明](https://github.com/qinl0830-maker/claudevm-hyperv/releases/tag/v1.7.0)
 
 1. [检查电脑配置](docs/使用指南.md#部署前检查)。需要 Windows 10/11 专业版或企业版（x64），并启用 Hyper-V。
 2. 准备 Claude 账号、具有固定公网 IPv4 出口的 SOCKS5 代理，以及支持 TUN 的 VPN 或兼容的 HTTPS 订阅。
-3. 按[构建指南](BUILD.md)生成安装包，再按[首次设置](docs/使用指南.md#从源码到第一次使用)完成部署和登录。
+3. 双击 `ClaudeVM-Setup.exe`，点击 **下载并准备**。安装器会通过 Windows 当前网络从官方来源下载约 1.67 GB，校验后点击 **打开安装向导**，按[首次设置](docs/使用指南.md#安装与首次设置)完成部署和登录。
+
+**仅用于全新安装。** 准备目录至少留出 16 GiB，安装和虚拟机数据另需空间。已有 ClaudeVM 的电脑请勿重复部署。安装器未做 Windows 代码签名，运行前请[核对 SHA-256](online/README.md#核对文件)。
 
 [Windows 文件选择](docs/1.7-Windows选框.md) · [视频抽帧](docs/1.6-离线视频审阅.md) · [更新 Claude](docs/使用指南.md#检查-claude-桌面端更新) · [验收与维护](ACCEPTANCE.md) · [MIT 许可证](LICENSE)
 

@@ -66,7 +66,7 @@ def run(python, script, *args):
                    cwd=script.parent, check=True)
 
 
-def media(inputs, hv, py):
+def media(inputs, hv, py, *, online_setup=False, report=None):
     raw = inputs / "media"
     target = hv / "media"
     for name in ("mihomo.gz", "debian.tar.xz", "ws-ubuntu-noble.img", "ubuntu-sums",
@@ -87,7 +87,14 @@ def media(inputs, hv, py):
     copy(ROOT / "ws-packages.txt", target / "ws-packages/list.txt")
     for script, args in (("repo.py", ["--offline"]), ("desktop-package.py", ["--offline"]), ("media.py", []),
                          ("session_media.py", ["--build"]), ("bloom_media.py", ["--build-transfer"])):
+        if report:
+            report(script)
         print(script, flush=True)
+        if online_setup and script == "desktop-package.py":
+            # The current publisher-signed index may also list newer builds.
+            # Verify this release's exact package in it. Offline media stay pinned as before.
+            run(py, ROOT / "online/verify_apt.py", target / "claude-apt")
+            continue
         run(py, hv / "host" / script, *args)
         if script == "desktop-package.py":
             runpy.run_path(str(ROOT/"client_media.py"))["check_signed_cache"](hv.parent)

@@ -1,5 +1,7 @@
 # 源码构建与验证
 
+**直接安装 1.7**　下载[联网安装器](https://github.com/qinl0830-maker/claudevm-hyperv/releases/download/v1.7.0/ClaudeVM-Setup.exe)，按[安装说明](online/README.md)操作。下文用于开发和离线验证。只构建可公开分发的项目引导程序时，见[从源码构建联网安装器](online/README.md#从源码构建联网安装器)。
+
 构建目标为 Windows x64。本地编译依赖 .NET Framework 4.x 的 x64 C# 编译器、WPF 和 Hyper-V 管理组件。使用普通用户权限，在本地固定磁盘上准备三个互相独立的目录，分别存放 Git 仓库、依赖输入和构建输出。输出目录必须尚未创建。
 
 当前源码已包含[工作台审批组件](ACCEPTANCE.md#工作台审批)。请从零构建，旧安装包不会随源码更新。编译检查不代表双机部署或实际发布已验证。
@@ -95,7 +97,7 @@ python -B src/Claude-HostFiles/view/test_view.py
 .\test_update.ps1
 ```
 
-测试使用模拟出口、模拟 DNS 和模拟防火墙结果。测试地址只用于本地比较，不能作为实际出口配置。GitHub Actions 下载工具与依赖需要网络，工作流只运行源码检查，不构建或发布安装包。
+测试使用模拟出口、模拟 DNS 和模拟防火墙结果。测试地址只用于本地比较，不能作为实际出口配置。GitHub Actions 安装测试依赖需要网络。工作流会在临时目录编译并校验引导程序，不执行双机部署或发布操作。
 
 ## 2. 准备运行环境
 
