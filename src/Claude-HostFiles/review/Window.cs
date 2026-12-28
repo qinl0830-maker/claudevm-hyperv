@@ -94,7 +94,7 @@ namespace ClaudeVM.Review {
    using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Window.xaml"))Win=(Window)XamlReader.Load(stream);
    var line=new FrameworkElementFactory(typeof(RowView));line.SetBinding(RowView.RowProperty,new Binding());
    Get<ListBox>("Rows").ItemTemplate=new DataTemplate{VisualTree=line};
-   Click("AddFolder",()=>Add());Click("EmptyAdd",()=>Add());Click("More",()=>{More();return Done;});Click("Pending",()=>{Answer="batches";Win.Close();return Done;});
+   Click("AddFolder",()=>Add());Click("More",()=>{More();return Done;});Click("Pending",()=>{Answer="batches";Win.Close();return Done;});
    Click("Undo",()=>Apply(false));Click("Keep",()=>Apply(true));Click("Regret",()=>Toggle(last));
    Click("OpenBefore",()=>{Open(false);return Done;});Click("OpenAfter",()=>{Open(true);return Done;});
    Get<ComboBox>("Folders").SelectionChanged+=async delegate{var item=Get<ComboBox>("Folders").SelectedItem as ComboBoxItem;if(!filling&&item!=null)await Use((Project)item.Tag);};
@@ -116,11 +116,11 @@ namespace ClaudeVM.Review {
   static readonly Task Done=Task.FromResult(0);
   void Click(string name,Func<Task> action) { Get<Button>(name).Click+=async delegate{await action();}; }
   void Say(string text,bool bad) { var notice=Get<TextBlock>("Notice");notice.Text=text;notice.Foreground=bad?Ink.Gone:Ink.Text;if(text.Length>0)Get<Button>("Regret").Visibility=Visibility.Collapsed; }
-  void Panel(string title,string text,bool add) {
+  void Panel(string title,string text) {
    Get<Grid>("Work").Visibility=Visibility.Collapsed;Get<StackPanel>("Empty").Visibility=Visibility.Visible;
-   Get<TextBlock>("EmptyTitle").Text=title;Get<TextBlock>("EmptyText").Text=text;Get<Button>("EmptyAdd").Visibility=add?Visibility.Visible:Visibility.Collapsed;
+   Get<TextBlock>("EmptyTitle").Text=title;Get<TextBlock>("EmptyText").Text=text;
   }
-  void Welcome() { Panel("选一个文件夹，交给 Claude 处理","文件留在原来的位置，不用复制。Claude 改了哪几个字、哪一格，这里都能看到，也能随时退回。\n把文件夹直接拖进来也可以。",true); }
+  void Welcome() { Panel("暂无改动","Claude 修改文件后，可以在这里查看和撤销改动。"); }
 
   // Every action goes through here, so two of them can never touch the files at the same time.
   async Task Run(Func<Task> action) {
@@ -134,7 +134,7 @@ namespace ClaudeVM.Review {
   }
 
   void Toggle() {
-   foreach(string name in new[]{"AddFolder","EmptyAdd","Folders","Undo","Keep","Regret"})Get<FrameworkElement>(name).IsEnabled=!busy;
+   foreach(string name in new[]{"AddFolder","Folders","Undo","Keep","Regret"})Get<FrameworkElement>(name).IsEnabled=!busy;
    Get<Button>("More").IsEnabled=!busy&&project!=null;
    var target=Target();string text=target.Count==0?"":target.Count==1&&!items.Any(item=>item.Picked)?"这个文件":" "+target.Count+" 个文件";
    Get<Button>("Undo").Content="撤销"+text;Get<Button>("Keep").Content="保留"+text;
@@ -168,6 +168,7 @@ namespace ClaudeVM.Review {
    var box=Get<ComboBox>("Folders");filling=true;box.Items.Clear();
    foreach(var item in given.projects)box.Items.Add(new ComboBoxItem{Content=item.name,Tag=item,ToolTip=item.folder,Padding=new Thickness(9,6,9,6)});
    filling=false;box.Visibility=given.projects.Length>0?Visibility.Visible:Visibility.Hidden;
+   Get<Button>("More").Visibility=given.projects.Length>0?Visibility.Visible:Visibility.Collapsed;
    var chosen=Pick(select);if(chosen!=null)Choose(chosen);
   }
   void Choose(Project item) {
@@ -219,7 +220,7 @@ namespace ClaudeVM.Review {
     } else {
      Fill(reply.projects,null);var next=given.projects.FirstOrDefault();Leave();project=null;
      if(next==null)Welcome();else { Choose(next);await Show(next); }
-     Say("Claude 不能再读写「"+value+"」。文件夹和里面的文件都没有动。",false);
+     Say("已收回「"+value+"」的文件夹授权。标准模式下仍可读取普通文件。",false);
     }
    });
   }
@@ -231,8 +232,8 @@ namespace ClaudeVM.Review {
    row("打开项目文件夹",true,()=>{if(Directory.Exists(project.folder))Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"\""+project.folder+"\"");});
    row("操作记录",store!=null,ShowHistory);
    row("重新核对（F5）",store!=null,async ()=>await Reload(true));
-   if(project.added)row("不再交给 Claude",true,async ()=>{
-    if(MessageBox.Show(Win,"Claude 将不能再读写「"+project.name+"」。文件夹和里面的文件不会动。","不再交给 Claude",MessageBoxButton.OKCancel)==MessageBoxResult.OK)await Ask("--remove",project.name);});
+   if(project.added)row("收回文件夹授权",true,async ()=>{
+    if(MessageBox.Show(Win,"确定收回「"+project.name+"」的文件夹授权吗？文件会留在原处。标准模式下仍可读取普通文件。","收回文件夹授权",MessageBoxButton.OKCancel)==MessageBoxResult.OK)await Ask("--remove",project.name);});
    menu.IsOpen=true;
   }
 
@@ -244,14 +245,14 @@ namespace ClaudeVM.Review {
   Task Use(Project item) { return Run(()=>Show(item)); }
 
   async Task Show(Project item) {
-   Leave();project=item;looked[item.name]=DateTime.UtcNow.Ticks;Say("",false);filling=true;Get<ListBox>("Files").ItemsSource=null;filling=false;Panel("正在打开…","",false);
+   Leave();project=item;looked[item.name]=DateTime.UtcNow.Ticks;Say("",false);filling=true;Get<ListBox>("Files").ItemsSource=null;filling=false;Panel("正在打开…","");
    try {
     var place=await Task.Run(()=>Find(item));
-    if(place==null) { Panel("还没有改动","Claude 一改「"+item.name+"」里的文件，这里就会列出来。\n原来的版本会先保存好，随时可以退回。",false);return; }
+    if(place==null) { Panel("暂无改动","Claude 修改「"+item.name+"」里的文件后，可以在这里查看和撤销改动。");return; }
     store=await Task.Run(()=>new Store(place,given.gates));
     string said=store.Recovered;await Fill(true);Badges();
     if(said!="")Say(said,true);
-   } catch { if(store==null)Panel("暂时打不开","",false);throw; }
+   } catch { if(store==null)Panel("暂时打不开","");throw; }
   }
 
   void Watch() {
@@ -277,7 +278,7 @@ namespace ClaudeVM.Review {
    box.SelectedItem=(before==null?null:items.FirstOrDefault(item=>item.Change.Path==before.Change.Path))??items.FirstOrDefault();filling=false;
    Get<TextBlock>("Count").Text=items.Count+" 个文件有改动";
    List<string> warnings;lock(store.Warnings)warnings=store.Warnings.ToList();
-   if(items.Count==0)Panel("都处理好了","Claude 再改「"+project.name+"」里的文件，会自动出现在这里。",false);
+   if(items.Count==0)Panel("已处理完毕","Claude 再次修改「"+project.name+"」里的文件后，改动会自动出现在这里。");
    else { Get<StackPanel>("Empty").Visibility=Visibility.Collapsed;Get<Grid>("Work").Visibility=Visibility.Visible;await ShowFile(); }
    if(warnings.Count>0)Say(String.Join("；",warnings)+"。",true);
   }

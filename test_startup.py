@@ -412,6 +412,17 @@ function Take($file,[string[]]$names){$err=$null;$ast=[Management.Automation.Lan
         self.assertTrue(answer["ok"])
         self.assertEqual([1, 2], peer.ops("ping"))
 
+    def test_silent_readiness_is_fast_but_never_admits(self):
+        peer = self.workstation(deaf=1)
+        failed, took = self.ask("ping", "ready", to="WS")
+        self.assertFalse(failed["ok"])
+        good, second = self.ask("ping", "ready", to="WS")
+        self.assertTrue(good["ok"])
+        self.assertEqual("workstation", good["role"])
+        self.assertEqual([1, 2], peer.ops("ping"))
+        print("WS silent ready / fresh ready (seconds)",round(took,3),round(second,3))
+        self.assertLess(took,2.2)
+
     def test_ready_poll_schedule_preserves_full_deadlines(self):
         rows = self.shell(r'''
 . ([scriptblock]::Create((Take "$($args[0])\Common.ps1" 'WaitGuest')-join[Environment]::NewLine))

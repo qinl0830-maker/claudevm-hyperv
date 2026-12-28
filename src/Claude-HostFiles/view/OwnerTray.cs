@@ -78,7 +78,7 @@ namespace ClaudeVM {
    behind.DropDownItems.AddRange(new ToolStripItem[]{Item("虚拟机、网络和诊断…",Background),Item("重新检查线路并连接",()=>Act("again",true)),Item("显示虚拟机的完整桌面…",Whole)});
    if(codeHelp!=null)behind.DropDownItems.Add(Item("Code 授权窗口…",codeHelp));
    if(rejoin!=null)behind.DropDownItems.Add(Item("重新接入这台电脑…",rejoin));
-   menu.Items.AddRange(new ToolStripItem[]{back,Item("添加附件…",Drop),Item("添加文件夹…",Choose),new ToolStripSeparator(),
+   menu.Items.AddRange(new ToolStripItem[]{back,Item("添加附件…",Drop),Item("授权文件夹…",Choose),new ToolStripSeparator(),
     changes,saved,Item("文件夹权限和工具…",()=>Local("owner_desk.py")),new ToolStripSeparator(),
     typing,settings,Item("更新虚拟机里的 Claude…",renew),behind,new ToolStripSeparator(),
     Item("关闭窗口（虚拟机继续运行）",Quit),Item("安全关机（关闭虚拟机，释放内存）…",off)});
@@ -207,7 +207,7 @@ namespace ClaudeVM {
   static string Quoted(string name){return "\""+name.Replace("\"","")+"\"";}
   // The owner dropped a folder on Claude. It stays where it is and becomes a project.
   async void Share(string folder){
-   string title="没有添加文件夹",text="没有完成，请在「查看改动和撤销」里添加。";Action go=()=>Local("review_local.py");
+   string title="文件夹授权未完成",text="请在「文件夹权限和工具」里重试。";Action go=()=>Local("owner_desk.py");
    try{
     var reply=await Task.Run(()=>Bridge.Places("--add",folder));
     if(reply.ContainsKey("name")){

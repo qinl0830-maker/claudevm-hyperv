@@ -191,6 +191,8 @@ namespace ClaudeVM {
   // Number of wide characters confirmed since the last distinct position. No text is kept.
   int covered;
   Point? location;
+  bool pendingClick;
+  Size clickArea;
   bool positioning,ownCaret;
   [StructLayout(LayoutKind.Sequential)] struct ThreadInfo{
    public int Size,Flags;public IntPtr Active,Focus,Capture,Menu,Move,Caret;public Box Area;
@@ -341,7 +343,9 @@ namespace ClaudeVM {
   // wins immediately. This is only a display hint, never a new input target.
   internal static Rectangle ClickAnchor(Size client,Rectangle source,Size desktop,Point? click,Rectangle previous){
    Rectangle at=Anchor(client,source,desktop,click);
-   if(previous.Height>0&&previous.Location==source.Location&&click.HasValue&&
+   bool stale=previous.Height<=0||
+      (Math.Abs((long)previous.X-source.X)<=2&&Math.Abs((long)previous.Y-source.Y)<=2);
+   if(stale&&click.HasValue&&
       new Rectangle(Point.Empty,client).Contains(click.Value)&&click.Value!=Point.Empty&&
       Math.Abs(click.Value.Y-at.Y-at.Height/2)>Math.Max(32,2*at.Height))
     return Anchor(client,Rectangle.Empty,desktop,click);
@@ -383,7 +387,12 @@ namespace ClaudeVM {
    Box b;
    if(!enabled||privateBox||positioning||window==IntPtr.Zero||!GetClientRect(window,out b))return;
    var client=new Size(b.R-b.L,b.B-b.T);
-   caret=Beside(client,ClickAnchor(client,sourceCaret,remote(),location,beforeClick),covered);
+   var desk=remote();
+   if(client!=clickArea){location=null;pendingClick=false;}
+   var measured=Anchor(client,sourceCaret,desk,location);
+   var at=pendingClick?ClickAnchor(client,sourceCaret,desk,location,beforeClick):measured;
+   if(at==measured&&sourceCaret.Height>0)pendingClick=false;
+   caret=Beside(client,at,covered);
    if(caret.Height<=0||GetFocus()!=window)return;
    IntPtr c=ImmGetContext(window);
    if(c==IntPtr.Zero)return;
@@ -472,10 +481,20 @@ namespace ClaudeVM {
    int vk=(int)(m.W.ToInt64()&0xFFFF);
    if(m.Id==0x201||m.Id==0x202){
     long xy=m.L.ToInt64();location=new Point(unchecked((short)xy),unchecked((short)(xy>>16)));
+    Box b;
+    pendingClick=GetClientRect(window,out b);
+    clickArea=new Size(b.R-b.L,b.B-b.T);
     if(sourceCaret.Height>0)beforeClick=sourceCaret;
     place++;covered=0;sourceCaret=Rectangle.Empty;
+    // The RDP control can consume WM_LBUTTONUP in its message loop,
+    // before the subclass sees it. Move the display hint immediately.
+    // Coalesce a fresh measurement even when no window callback follows.
+    if(enabled&&!privateBox){
+     Position();
+     if(m.Id==0x202)AfterEdit();
+    }
    }
-   if((m.Id==0x100||m.Id==0x104)&&(vk<0x10||vk>0x14)){covered=0;beforeClick=Rectangle.Empty;}
+   if((m.Id==0x100||m.Id==0x104)&&(vk<0x10||vk>0x14)){covered=0;beforeClick=Rectangle.Empty;pendingClick=false;}
    if(m.Id==0x101&&vk!=0xE5&&vk!=0xE7)AfterEdit();
    if(m.Id==0x201||m.Id==0x204||m.Id==0x207||(m.Id==0x100||m.Id==0x104)&&(vk<0x10||vk>0x14))pressed=Environment.TickCount;
 #if FIXTURE

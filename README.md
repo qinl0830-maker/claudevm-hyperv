@@ -24,7 +24,7 @@
 | --- | --- |
 | 网络保护 | 网关检查固定 IPv4、DNS 和防火墙，阻断 IPv6。个别探测超时会先重试一次。 |
 | 桌面操作 | 用 Windows 输入法打中文，粘贴截图，拖入附件。最小化后双击图标回到原窗口。 |
-| 本机项目 | 标准模式下，从 Claude Code 的「我的电脑」打开已授权的 Windows 文件夹。 |
+| 本机项目 | 标准模式下，在支持的「添加文件夹」入口用 Windows 选框授权项目，或从「我的电脑」打开已授权文件夹。 |
 | 运行命令 | 另行授权后，可跨子目录调用本机 Python、Node.js 和 Git，跑测试、开预览。 |
 | 改动撤销 | 修改前自动备份。在「查看改动和撤销」中按项目整批撤销[已备份的改动](docs/1.6-工作目录.md#改动记录)。 |
 | 严格隔离 | 文件工具只能访问已添加的目录，关闭「我的电脑」挂载和本机预览。 |
@@ -41,12 +41,12 @@
 
 ## 开始使用
 
-**1.6 正式修订版**　此仓库仅提供源码，暂无安装包下载。
+**ClaudeVM 1.7 正式版**　[下载源码](https://github.com/qinl0830-maker/claudevm-hyperv/archive/refs/heads/main.zip) · [发行记录](https://github.com/qinl0830-maker/claudevm-hyperv/releases)
 
 1. [检查电脑配置](docs/使用指南.md#部署前检查)。需要 Windows 10/11 专业版或企业版（x64），并启用 Hyper-V。
 2. 准备 Claude 账号、具有固定公网 IPv4 出口的 SOCKS5 代理，以及支持 TUN 的 VPN 或兼容的 HTTPS 订阅。
 3. 按[构建指南](BUILD.md)生成安装包，再按[首次设置](docs/使用指南.md#从源码到第一次使用)完成部署和登录。
 
-[视频抽帧](docs/1.6-离线视频审阅.md) · [更新 Claude](docs/使用指南.md#检查-claude-桌面端更新) · [验收与维护](ACCEPTANCE.md) · [MIT 许可证](LICENSE)
+[Windows 文件选择](docs/1.7-Windows选框.md) · [视频抽帧](docs/1.6-离线视频审阅.md) · [更新 Claude](docs/使用指南.md#检查-claude-桌面端更新) · [验收与维护](ACCEPTANCE.md) · [MIT 许可证](LICENSE)
 
 ClaudeVM 是独立社区项目，与 Anthropic 无隶属关系。

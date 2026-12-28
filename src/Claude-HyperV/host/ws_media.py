@@ -109,7 +109,7 @@ def seed_files():
     files={"meta-data":"instance-id: cvm-ws-noble-01\nlocal-hostname: cvm-work\n",
            "user-data":"#cloud-config\n"+yaml.safe_dump(cloud,sort_keys=False),
            "network-config":yaml.safe_dump(network,sort_keys=False),"control.py":ROOT/"gateway/control.py"}
-    for n in ("bootstrap.sh","session-guard.sh","install-apps.sh","first-desktop.sh","first_packages.py","first_look.py","work.py","cvm-work.service","cvm-apps.service","cvm-ws-bootstrap.service"):
+    for n in ("bootstrap.sh","session-guard.sh","install-apps.sh","first-desktop.sh","first_packages.py","first_look.py","picker_portal.py","portal_install.py","work.py","cvm-work.service","cvm-apps.service","cvm-ws-bootstrap.service"):
         files[n]=w/n
     # Pin the updater to the exact deployment network. Do not generate or change network settings.
     link=network["ethernets"]["cvmws0"]

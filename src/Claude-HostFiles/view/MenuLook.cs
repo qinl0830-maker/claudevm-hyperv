@@ -58,7 +58,12 @@ namespace ClaudeVM {
    void GetParent(out Item parent);
    void GetDisplayName(uint kind,[MarshalAs(UnmanagedType.LPWStr)] out string name);
   }
-  [ComImport,Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface Picker {
+  [ComImport,Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface Items {
+   void BindToHandler();void GetPropertyStore();void GetPropertyDescriptionList();void GetAttributes();
+   void GetCount(out uint n);
+   void GetItemAt(uint index,out Item value);
+  }
+  [ComImport,Guid("D57C7288-D4AD-4768-BE02-9D969532D960"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface Picker {
    [PreserveSig] int Show(IntPtr owner);
    void SetFileTypes(uint count,IntPtr types);
    void SetFileTypeIndex(uint index);
@@ -77,22 +82,65 @@ namespace ClaudeVM {
    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
    void GetResult(out Item item);
+   void AddPlace();void SetDefaultExtension();void Close();void SetClientGuid();void ClearClientData();void SetFilter();
+   void GetResults(out Items result);
   }
   internal const string Title="选择要交给 Claude 的文件夹",Button="交给 Claude";
-  internal static string Choose(){
+  [DllImport("user32.dll")]static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
+  internal static IntPtr ParentWindow(){
+   IntPtr front=GetForegroundWindow(),best=IntPtr.Zero;
+   int pid;GetWindowThreadProcessId(front,out pid);
+   using(var self=System.Diagnostics.Process.GetCurrentProcess()){
+    foreach(var p in System.Diagnostics.Process.GetProcessesByName(self.ProcessName))using(p){
+     try{
+      if(p.Id==self.Id||p.SessionId!=self.SessionId||!String.Equals(p.MainModule.FileName,self.MainModule.FileName,StringComparison.OrdinalIgnoreCase))continue;
+      if(p.Id==pid)return front;
+      if(IsWindowVisible(p.MainWindowHandle))best=p.MainWindowHandle;
+     }catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+    }
+   }
+   return best;
+  }
+  static string PathOf(Item item){
+   try{string path;item.GetDisplayName(0x80058000,out path);return path;}
+   finally{Marshal.ReleaseComObject(item);}
+  }
+  internal static string[] Select(string kind,IntPtr parent,bool grant){
+   bool folder=kind=="folder",multi=kind=="files";
+   string title=folder?(grant?"选择文件夹，允许 Claude 读写其中的文件":Title):"为 Claude 选择附件";
+   if(parent!=IntPtr.Zero)SetForegroundWindow(parent);
    try{
     var picker=(Picker)new Dialog();
     try{
      uint options;picker.GetOptions(out options);
-     // Folders only, on a real drive, and the folder has to exist.
-     picker.SetOptions(options|0x20|0x40|0x800);picker.SetTitle(Title);picker.SetOkButtonLabel(Button);
-     if(picker.Show(IntPtr.Zero)!=0)return null;
-     Item item;string path;picker.GetResult(out item);item.GetDisplayName(0x80058000,out path);
-     return path;
+     // File system only. Do not follow shortcuts, change cwd or add to Recent.
+     picker.SetOptions(options|0x02100848u|(folder?0x20u:0x1000u)|(multi?0x200u:0u));
+     picker.SetTitle(title);picker.SetOkButtonLabel(folder?(grant?"允许读写":Button):"添加附件");
+     int hr=picker.Show(parent);
+     if(hr==unchecked((int)0x800704C7))return new string[0];
+     Marshal.ThrowExceptionForHR(hr);
+     if(!multi){Item item;picker.GetResult(out item);return new[]{PathOf(item)};}
+     Items all;picker.GetResults(out all);
+     try{
+      uint n;all.GetCount(out n);
+      if(n>10)throw new InvalidDataException("一次最多选择 10 个文件。");
+      var paths=new string[n];
+      for(uint i=0;i<n;i++){Item item;all.GetItemAt(i,out item);paths[i]=PathOf(item);}
+      return paths;
+     }finally{Marshal.ReleaseComObject(all);}
     }finally{Marshal.FinalReleaseComObject(picker);}
    }catch(COMException){}catch(InvalidCastException){}
-   using(var old=new FolderBrowserDialog{Description=Title+"。它会留在原来的位置。",ShowNewFolderButton=true})
-    return old.ShowDialog()==DialogResult.OK?old.SelectedPath:null;
+   if(folder)using(var old=new FolderBrowserDialog{Description=title,ShowNewFolderButton=true})
+    return old.ShowDialog()==DialogResult.OK?new[]{old.SelectedPath}:new string[0];
+   using(var old=new OpenFileDialog{Title=title,Multiselect=multi,DereferenceLinks=false,RestoreDirectory=true})
+    return old.ShowDialog()==DialogResult.OK?old.FileNames:new string[0];
+  }
+  internal static string Choose(){
+   var paths=Select("folder",Form.ActiveForm==null?IntPtr.Zero:Form.ActiveForm.Handle,false);
+   return paths.Length==1?paths[0]:null;
   }
  }
 }

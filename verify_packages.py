@@ -4,6 +4,7 @@ verify_packages.py [--commit <commit>] <source> <earlier commit> <source zip or 
 Only reads. Compares bytes, not names or version numbers. Packages of an earlier version are compared with --commit, the commit they
 were made from. Programs that the computer compiled itself are only checked against its own register, because compiling the same
 source twice does not give the same bytes."""
+import ast
 import base64
 import csv
 import hashlib
@@ -162,12 +163,46 @@ class Check:
             packed = {n.split("/", 1)[1]: blob(z.read(n)) for n in z.namelist() if not n.endswith("/")}
         self.say(packed == self.head, f"源码压缩包的 {len(packed)} 个文件和提交逐字节相同", path.name)
 
+    def portal_payload(self):
+        """Read the two manifests at the requested revision without executing that revision."""
+        script = "Claude-HyperV/workstation/portal_install.py"
+        if script not in self.product:
+            return {}
+        tree = ast.parse(self.read(script))
+        assignment, = [n for n in tree.body if isinstance(n, ast.Assign)
+                       and any(isinstance(t, ast.Name) and t.id == "PACKAGES" for t in n.targets)]
+        pins = ast.literal_eval(assignment.value)
+        rows = self.show(self.commit, "ws-packages.txt").decode("utf-8-sig").splitlines()
+        expected = {}
+        for row in rows:
+            if not row or row.startswith("#"):
+                continue
+            package, version, arch, size, digest, url = row.split("\t")
+            name = url.rsplit("/", 1)[-1]
+            if name in pins:
+                if (name != f"{package}_{version}_{arch}.deb" or pins[name] != digest
+                        or not re.fullmatch("[0-9a-f]{64}", digest) or name in expected):
+                    raise ValueError("门户软件包清单不一致 " + name)
+                expected[name] = int(size), digest
+        if not expected or expected.keys() != pins.keys() or len(assignment.value.keys) != len(pins):
+            raise ValueError("门户软件包缺少来源或重复声明")
+        return {"Claude-HyperV/workstation/picker-packages/" + n: v for n, v in expected.items()}
+
+    def check_extras(self, z, extra, disc):
+        expected = self.portal_payload()
+        self.say(set(extra) == {disc, *expected}, "更新包附加文件与离线盘和门户清单完全一致")
+        for name, (size, digest) in expected.items():
+            good = (name in extra and z.getinfo(name).file_size == size
+                    and hashlib.sha256(z.read(name)).hexdigest() == digest)
+            self.say(good, "门户依赖大小和 SHA-256 与 Ubuntu 清单相同", name)
+
     def package(self, folder, kind, before):
         exe, = folder.glob("*Setup.exe" if kind == "完整安装包" else "*Update.exe")
         said = next(line for line in (folder/"SHA256.txt").read_text("utf-8").splitlines() if line.endswith(exe.name)).split()[0].lower()
         self.say(sha(exe) == said, f"{kind}的校验值和记录相同", said)
         with zipfile.ZipFile(exe) as z:
             entries = set(z.namelist())
+            self.say(len(entries) == len(z.infolist()), f"{kind}没有重复条目")
             got = {n: blob(z.read(n)) for n in self.product if n in entries}
             size, whole = min((i.header_offset for i in z.infolist()), default=0), unpacked(z)
         self.inside[kind] = got
@@ -179,7 +214,8 @@ class Check:
                 import runpy, shutil, tempfile
                 client = runpy.run_path(str(Path(__file__).with_name("client_media.py")))
                 disc = client["DISC"]
-                self.say(extra == [disc], "更新包仅额外包含官方客户端离线盘", extra[:5])
+                with zipfile.ZipFile(exe) as z:
+                    self.check_extras(z, extra, disc)
                 if disc in extra:
                     with tempfile.TemporaryDirectory() as tmp:
                         iso = Path(tmp)/"desktop.iso"

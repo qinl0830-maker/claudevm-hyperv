@@ -140,6 +140,14 @@ def update(output, inputs):
     run(sys.executable, stage/"Claude-HyperV/host/desktop-package.py", "--offline")
     client["create"](stage)
     files = [stage / n for n in sources() if n not in INSTALLER]
+    # Upgrades keep the original media directory, including its older Ubuntu cache.
+    packages = runpy.run_path(str(stage / client["WORK"] / "portal_install.py"))["PACKAGES"]
+    for name, digest in packages.items():
+        target = stage / client["WORK"] / "picker-packages" / name
+        copy(inputs / "media/ws-packages/files" / name, target)
+        if sha(target) != digest:
+            raise ValueError("Invalid Ubuntu portal package")
+        files.append(target)
     bundle(stage, output, files + [stage/client["DISC"]], "Update")
 
 

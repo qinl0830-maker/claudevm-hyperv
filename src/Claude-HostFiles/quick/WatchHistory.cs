@@ -118,7 +118,7 @@ namespace ClaudeVM {
      result=="未运行"?"点「打开 Claude」。":
      result=="采样时有效"?"联网许可只代表检查的那一刻。这份摘要没有访问公网或 DNS。":
      "等待自动更新。若仍未确认，请检查线路并重新校验。";
-   return "ClaudeVM 1.6 · 本机状态摘要"+Environment.NewLine+pair+Environment.NewLine+
+   return "ClaudeVM 1.7 · 本机状态摘要"+Environment.NewLine+pair+Environment.NewLine+
      "联网许可    "+result+Environment.NewLine+"各线路最近事件    "+Recent(history)+Environment.NewLine+advice;
   }
  }

@@ -93,8 +93,8 @@ namespace ClaudeVM {
    }
   }
   void Folders(){
-   Find<TextBlock>("Lead").Text=now.strict?"Claude 只能用下面的文件夹。停止共享后马上生效，文件夹和里面的文件都不会变。":
-    "Claude 可以查看这台电脑上的普通文件，能修改的只有下面的文件夹。要改别的文件夹时会先问你，允许一次就记住。";
+   Find<TextBlock>("Lead").Text=now.strict?"严格隔离模式下，Claude 只能访问已授权的文件夹。":
+    "标准模式下，Claude 可直接查找和读取本机普通文件。下方列出已授权的项目，首次修改其他文件夹时会请你确认。";
    foreach(var p in now.projects){
     var may=new List<string>();
     if(p.offline)may.Add(now.strict&&p.folder.Length<=3?"严格隔离模式不开放整个磁盘，关闭这个模式后恢复":"现在找不到这个文件夹，它可能已移动或磁盘没有接上");
@@ -114,7 +114,8 @@ namespace ClaudeVM {
      p.downloads?Press("收回下载",p.name,new{action="downloads-off",name=p.name},"正在收回…"):null,
      p.added?Press("停止共享",p.name,new{action="remove",name=p.name},"正在停止共享…"):null);
    }
-   if(now.projects.Length==0)Empty("还没有共享文件夹。把文件夹拖到这里，或点右下角「添加文件夹」。");
+   if(now.projects.Length==0)Empty(now.strict?"暂未授权文件夹。请拖入文件夹或点「授权文件夹」。":
+    "暂无已授权的项目。需要在工作机的「我的电脑」里选择文件夹时，可在这里提前授权。");
    if(now.opened.Length>0){
     Heading("你单独允许打开的文件");
     foreach(var o in now.opened)Row(Stack(Text(o.project+" / "+o.path,14,Ink),Text("到 "+o.until+" 自动失效",12,Muted)),Press("收回",o.path,new{action="close",name=o.project,path=o.path},"正在收回…"));
@@ -140,7 +141,7 @@ namespace ClaudeVM {
     now.strict?Press("关闭","严格隔离模式",new{action="strict-off"},"正在关闭…"):Press("打开","严格隔离模式",new{action="strict-on"},"正在打开…"));
    if(now.every)actions.Children.Add(Press("新项目先问我","",new{action="every-off"},"正在保存…"));
    if(now.strict)actions.Children.Add(Press("更多权限设置","",new{action="settings"},"已打开。改完后回到这里会自动刷新。"));
-   var add=new Button{Content="添加文件夹",Margin=new Thickness(8,0,0,0)};
+   var add=new Button{Content="授权文件夹",Margin=new Thickness(8,0,0,0)};
    add.Click+=async delegate{
     using(var d=new System.Windows.Forms.FolderBrowserDialog{Description="选择要交给 Claude 的文件夹。它会留在原来的位置。",ShowNewFolderButton=true})
      if(d.ShowDialog()==System.Windows.Forms.DialogResult.OK)await Send(new{action="add",path=d.SelectedPath},"正在添加…");

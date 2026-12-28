@@ -546,12 +546,24 @@ namespace ClaudeVM {
    if(LastStep()&&!joined)await Pair();else if(LastStep())await HandOver();else await StartClaude();
   }
 
-  // The folders Claude works in. This window only shows the list and passes on what the owner chose.
+  // In standard mode a list of granted projects would understate read access.
   bool readingFolders,sharing;
-  DateTime foldersRead=DateTime.MinValue;
   void ShowFolders(Dictionary<string,object> reply){
    var area=Get<StackPanel>("FolderList");area.Children.Clear();
-   var rows=((IEnumerable)reply["projects"]).Cast<Dictionary<string,object>>().ToArray();
+   object mode,projects;
+   bool known=reply.TryGetValue("strict",out mode)&&mode is bool;
+   bool strict=known&&true.Equals(mode);
+   Get<Border>("FileModeBadge").Visibility=known?Visibility.Visible:Visibility.Collapsed;
+   Get<TextBlock>("FileMode").Text=known?(strict?"严格隔离模式":"标准模式"):"";
+   Get<TextBlock>("FileAccess").Text=!known?"未能读取文件访问设置，请打开「授权与工具」查看。":
+    strict?"Claude 只能访问已授权的文件夹。可以把文件夹拖到这里授权。":
+    "Claude 可以直接查找和读取本机普通文件。首次修改未授权文件夹里的文件时，会请你确认。";
+   Get<Button>("AddFolder").Visibility=strict?Visibility.Visible:Visibility.Collapsed;
+   area.Visibility=Visibility.Collapsed;
+   if(!strict||!reply.TryGetValue("projects",out projects))return;
+   var rows=((IEnumerable)projects).Cast<Dictionary<string,object>>().ToArray();
+   if(rows.Length==0)return;
+   area.Visibility=Visibility.Visible;
    Func<string,string,string,Border> line=(name,folder,tip)=>{
     var words=new TextBlock{TextTrimming=TextTrimming.CharacterEllipsis};
     if(name!=null)words.Inlines.Add(new System.Windows.Documents.Run(name+"    "){FontWeight=FontWeights.SemiBold});
@@ -563,17 +575,16 @@ namespace ClaudeVM {
     area.Children.Add(line(Convert.ToString(row["name"]),offline?"现在找不到，可能是磁盘没有接上":folder,folder));
    }
    if(rows.Length>5)area.Children.Add(line(null,"还有 "+(rows.Length-4)+" 个，在「授权与工具」里查看",null));
-   if(rows.Length==0)area.Children.Add(line(null,"还没有文件夹。把文件夹拖到这里，或点「添加文件夹」。",null));
   }
   void Said(string text,bool bad){
    var area=Get<TextBlock>("FolderSaid");area.Text=text;area.Foreground=Color(bad?"#A23629":"#48453D");area.Visibility=text.Length==0?Visibility.Collapsed:Visibility.Visible;
   }
   async Task ReadFolders(){
-   if(readingFolders||sharing||(DateTime.UtcNow-foldersRead).TotalSeconds<4)return;
+   if(readingFolders||sharing)return;
    readingFolders=true;
-   try{var reply=await Task.Run(()=>Bridge.Places("--list",""));if(reply.ContainsKey("projects"))ShowFolders(reply);else Said(Convert.ToString(reply["error"]),true);}
-   catch(Exception){if(foldersRead==DateTime.MinValue)Said("没有读到文件夹清单。请点「授权与工具」查看。",true);}
-   finally{readingFolders=false;foldersRead=DateTime.UtcNow;}
+   try{ShowFolders(await Task.Run(()=>Bridge.Places("--overview","")));}
+   catch(Exception){ShowFolders(new Dictionary<string,object>());}
+   finally{readingFolders=false;}
   }
   async Task Share(string[] paths){
    var chosen=paths.Where(Directory.Exists).ToArray();
@@ -586,11 +597,11 @@ namespace ClaudeVM {
      string one=path;var reply=await Task.Run(()=>Bridge.Places("--add",one));
      if(reply.ContainsKey("name"))done.Add("「"+reply["name"]+"」");else problem=Convert.ToString(reply["error"]);
     }
-   }catch(Exception){problem="没有完成。请点「项目与改动」，在那里添加。";}
+   }catch(Exception){problem="文件夹授权未完成，请在「授权与工具」里重试。";}
    finally{sharing=false;Get<Button>("AddFolder").IsEnabled=true;}
    Said((done.Count==0?"":"已把"+String.Concat(done)+"交给 Claude。在对话里说出名字就能用。")+problem,problem.Length>0);
    while(readingFolders)await Task.Delay(100);
-   foldersRead=DateTime.MinValue;await ReadFolders();
+   await ReadFolders();
   }
   void BindFolders(){
    var area=Get<Border>("Folders");var calm=area.BorderBrush;

@@ -194,6 +194,13 @@ namespace ClaudeVM {
             var name=Text(row.path.StartsWith(prefix,StringComparison.Ordinal)?row.path.Substring(prefix.Length):row.path,15,"#272722");
             name.ToolTip=Literal(row.path); name.FontWeight=FontWeights.SemiBold;
             top.Children.Add(name);
+            var header=new DockPanel();
+            card.Children.Add(header);
+            var detail=new StackPanel{Visibility=Visibility.Collapsed};
+            var toggle=new Button{Content="查看差异",MinHeight=30,FontSize=13,Padding=new Thickness(11,4,11,4),
+                Margin=new Thickness(14,0,0,0),Foreground=Paint("#89402B")};
+            DockPanel.SetDock(toggle,Dock.Right);
+            header.Children.Add(toggle);
             CheckBox check=null;
             if(eligible) {
                 // One native checkbox owns the whole header, including its keyboard and focus behavior.
@@ -203,8 +210,9 @@ namespace ClaudeVM {
                     VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(13,0,0,0),
                     Margin=new Thickness(1,0,0,0),Cursor=System.Windows.Input.Cursors.Hand};
                 System.Windows.Automation.AutomationProperties.SetName(check,"选择 "+Literal(row.path));
-                choices.Add(check);card.Children.Add(check);
-            } else card.Children.Add(top);
+                choices.Add(check);header.Children.Add(check);
+            } else header.Children.Add(top);
+            // Warnings stay visible even when the individual edits are folded.
             if(!String.IsNullOrEmpty(row.reason) && row.state!="excluded"){
                 var error=Text(view.current.state=="applied"?row.reason.Replace("请重新预览或取消勾选。","不能覆盖后续修改。"):row.reason,13,"#AB3826");error.Margin=new Thickness(0,8,0,0);
                 card.Children.Add(error);
@@ -220,12 +228,22 @@ namespace ClaudeVM {
                 var look=new WrapPanel{Margin=new Thickness(0,8,0,0)};
                 look.Children.Add(Link("打开原件",delegate{Preview.Open(row.file,row,false);}));
                 look.Children.Add(Link("打开新版本",delegate{Preview.Open(row.blob,row,true);}));
-                card.Children.Add(look);
+                detail.Children.Add(look);
             }
-            Details(card,row,groups,check,delegate{
+            Details(detail,row,groups,check,delegate{
                 frame.BorderBrush=check.IsChecked!=false?Paint("#BA7357"):edge;
+                info.Text=check.IsChecked==null?"已选 "+groups.Hits(index,row)+" 处":Literal(row.position);
                 UpdateCount();
             });
+            if(detail.Children.Count==0)toggle.Visibility=Visibility.Collapsed;
+            else {
+                card.Children.Add(detail);
+                toggle.Click+=delegate{
+                    bool open=detail.Visibility!=Visibility.Visible;
+                    detail.Visibility=open?Visibility.Visible:Visibility.Collapsed;
+                    toggle.Content=open?"收起差异":"查看差异";
+                };
+            }
             Find<StackPanel>("Files").Children.Add(frame);
         }
         Button Link(string caption,Action open) {
@@ -268,8 +286,9 @@ namespace ClaudeVM {
         void UpdateCount() {
             int n=Selected().Length;
             int hits=Selected().Sum(i=>groups.Hits(i,view.current.files[i]));
-            count.Text=String.Format("已勾选 {0} / {1} 份    ·    {2} 处    ·    保存前复查所选版本",n,choices.Count,hits);
-            submit.Content=n==0?"保存所选文件":"确认保存 "+n+" 份"; submit.IsEnabled=n>0;
+            count.Text=n==0?choices.Count+" 份可选":"已选 "+n+" 份 · "+hits+" 处";
+            Find<Button>("SelectAll").Content=choices.All(c=>c.IsChecked==true)?"取消全选":"全选";
+            submit.Content=n==0?"保存所选":"保存 "+n+" 份"; submit.IsEnabled=n>0;
         }
         void Finish(string verb,string id=null) {
             if(verb!="close")result=Json.Serialize(new{action=verb,batch_id=id,challenge=view.challenge,selected=Selected(),parts=groups.Pick()});
@@ -314,14 +333,14 @@ namespace ClaudeVM {
             if(batch==null) {
                 chooser.Visibility=discard.Visibility=Find<Button>("Folder").Visibility=Visibility.Collapsed;
                 Find<TextBlock>("State").Text="尚无审阅";
-                Find<TextBlock>("Notice").Text="可以请 Claude 用 review_changes 提交修改建议，再在这里选择要保存的文件。";
+                Find<TextBlock>("Notice").Text="Claude 提交待确认的修改建议后，会在这里列出。";
                 count.Text="只有你能在本机确认写回。";
                 return;
             }
             Find<TextBlock>("State").Text=Label(batch.state);
             Find<TextBlock>("Notice").Text=Literal(batch.notice);
             if(batch.state=="ready" && batch.files.All(r=>String.IsNullOrEmpty(r.reason)) && batch.notice.StartsWith("原件尚未改动"))
-                Find<TextBlock>("Notice").Text="勾选要保存的文件。未选文件保持原样，发现新版本时整批暂停。";
+                Find<TextBlock>("Notice").Text="原件尚未改动。只保存勾选的内容，遇到新版本会暂停。";
             if(batch.state=="applied"||batch.state=="restored"){
                 Find<Border>("Banner").Background=Paint("#EEEAE2");Find<TextBlock>("State").Foreground=Paint("#784D36");
             }
@@ -330,6 +349,15 @@ namespace ClaudeVM {
             count.Text="批次 "+batch.batch_id.Substring(0,8)+"    ·    "+batch.created;
             switch(batch.state) {
                 case "ready":
+                    if(choices.Count>1 && choices.Count==batch.files.Length &&
+                       batch.files.All(r=>String.IsNullOrEmpty(r.reason)&&String.IsNullOrEmpty(r.missing))){
+                        var all=Find<Button>("SelectAll");
+                        all.Visibility=Visibility.Visible;
+                        all.Click+=delegate{
+                            bool pick=!choices.All(c=>c.IsChecked==true);
+                            foreach(var item in choices)item.IsChecked=pick;
+                        };
+                    }
                     action="apply";UpdateCount();discard.Visibility=Visibility.Visible;break;
                 case "applied":
                     action="undo";submit.Content="撤销本批修改";break;
@@ -345,10 +373,11 @@ namespace ClaudeVM {
             win.Content=null;
             surface.Resources=win.Resources;
             surface.DataContext=null;
-            surface.Width=width;surface.Height=width<850?615:720;
+            surface.Width=width;
             var container=new Border{Child=surface,Background=win.Background};
             TextElement.SetFontFamily(container,win.FontFamily);TextElement.SetFontSize(container,14);
-            var size=new Size(surface.Width,surface.Height);
+            container.Measure(new Size(width,double.PositiveInfinity));
+            var size=new Size(width,Math.Min(width<850?615:720,Math.Max(win.MinHeight,Math.Ceiling(container.DesiredSize.Height))));
             container.Measure(size);container.Arrange(new Rect(size));container.UpdateLayout();
             var bitmap=new RenderTargetBitmap((int)size.Width,(int)size.Height,96,96,PixelFormats.Pbgra32);
             bitmap.Render(container);

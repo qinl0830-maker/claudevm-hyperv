@@ -15,7 +15,7 @@ namespace ClaudeVM.Setup {
  // Replaces the programs of an existing installation in place. Virtual machines, projects, network lines, the
  // saved login and the pairing are never opened for writing here. Every replaced file is kept for going back.
  internal static partial class Launcher {
-  internal const string Release="1.6";
+  internal const string Release="1.7";
   const string Store="更新备份",Journal="进行中.txt",Undoing="退回中.txt",Patch="ClaudeVM-update.dat";
   static readonly string[] Kept={@"Claude-HyperV\tools\",@"Claude-HyperV\media\",@"Claude-HyperV\state\"};
   const string ClientDisc=@"Claude-HyperV\ClaudeDesktop.iso";
@@ -331,6 +331,11 @@ namespace ClaudeVM.Setup {
   }
   // A copy that was cut off half way is still called files.py.1a2b3c4d.tmp. Windows leaves files.py~RF1a2b3c4.TMP when it
   // is stopped while swapping two files. That one holds the replaced file, so it goes only when the file is there again.
+  // Only the updater's own portal packages belong to an interrupted update.
+  static bool PickerPackage(string name){
+   return name.StartsWith(@"Claude-HyperV\workstation\picker-packages\",StringComparison.OrdinalIgnoreCase)
+    &&name.EndsWith(".deb",StringComparison.OrdinalIgnoreCase)&&Manifest().ContainsKey(name.Replace('\\','/'));
+  }
   static void Leftovers(string root,string[] names){
    foreach(string folder in names.Select(Path.GetDirectoryName).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()){
     string path=Path.Combine(root,folder);
@@ -340,7 +345,7 @@ namespace ClaudeVM.Setup {
      string cut=half.Groups[1].Value;
      if(!half.Success||half.Groups[3].Success&&!File.Exists(Path.Combine(path,cut)))continue;
      // At the top level the owner may keep files of any name. Only our own entries count there.
-     if(!ProgramTypes.Contains(Path.GetExtension(cut).ToLowerInvariant())&&Path.Combine(folder,cut)!=ClientDisc||folder==""&&!names.Contains(cut,StringComparer.OrdinalIgnoreCase))continue;
+     if(!ProgramTypes.Contains(Path.GetExtension(cut).ToLowerInvariant())&&Path.Combine(folder,cut)!=ClientDisc&&!PickerPackage(Path.Combine(folder,cut))||folder==""&&!names.Contains(cut,StringComparer.OrdinalIgnoreCase))continue;
      Local(file);File.Delete(file);
     }
    }
@@ -370,7 +375,7 @@ namespace ClaudeVM.Setup {
    var now=Area(root).ToArray();
    Leftovers(root,before.Keys.Concat(now).ToArray());
    foreach(string name in now){
-    if(before.ContainsKey(name)||!ProgramTypes.Contains(Path.GetExtension(name).ToLowerInvariant())&&!Bulky(name)&&name!=ClientDisc)continue;
+    if(before.ContainsKey(name)||!ProgramTypes.Contains(Path.GetExtension(name).ToLowerInvariant())&&!Bulky(name)&&name!=ClientDisc&&!PickerPackage(name))continue;
     File.Delete(Path.Combine(root,name));Prune(root,name);
    }
    File.Delete(Path.Combine(store,Journal));

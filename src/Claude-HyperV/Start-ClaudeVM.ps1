@@ -18,6 +18,7 @@ function Lock-DesktopLaunch {
  }while($timer.Elapsed.TotalSeconds -lt 15)
  throw 'lock-busy'
 }
+$pickerMounted=$false
 $lock=Lock-DesktopLaunch
 try{
  if($ExpectedProfile -and (ActiveName) -cne $ExpectedProfile){throw 'Selected profile changed'}
@@ -31,7 +32,7 @@ try{
   $desktopIPv4=$profileData.expectedIPv4
  }else{
   if($wsState -ne 'Off'){throw 'vm-state unsupported'}
-  if($DesktopResolution){Install-DesktopThemeMedia}
+  if($DesktopResolution){$pickerMounted=Install-DesktopThemeMedia -Picker:$dailyOpen}
   $early=($dailyOpen -and (ScopedVM GW).State -eq 'Off')
   if($early){$result=Open-ColdDesktop $ExpectedProfile;$coldAdmitted=$true}
   else{$result=LaunchChecked (ActiveName)}
@@ -47,6 +48,7 @@ try{
   if($early){Wait-DesktopPrivateRoute}
   if($dailyOpen){Write-Stage 'Verifying workstation egress.'}
   Confirm-DesktopNetwork $desktopIPv4
+  if($pickerMounted){Restore-PickerMedia;$pickerMounted=$false}
   $status=CallGuest WS session-status
   if($status.vsock3389 -isnot [bool] -or !$status.vsock3389 -or $status.tcp3389 -isnot [bool] -or $status.tcp3389 -or $status.xrdp -isnot [bool] -or !$status.xrdp -or $status.sesman -isnot [bool] -or !$status.sesman){throw 'Desktop HvSocket unavailable'}
  }
@@ -70,4 +72,11 @@ try{
 }catch{
  if($coldAdmitted){Disconnect-DesktopUplink}
  throw
-}finally{$lock.Dispose()}
+}finally{
+ try{
+  if($pickerMounted){
+   . "$Root\host\DesktopConnect.ps1"
+   Restore-PickerMedia
+  }
+ }finally{$lock.Dispose()}
+}

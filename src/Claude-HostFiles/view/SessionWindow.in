@@ -32,7 +32,7 @@ namespace ClaudeVM {
   [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent,ChildVisitor visit,IntPtr data);
   [DllImport("imm32.dll")] static extern IntPtr ImmAssociateContext(IntPtr window,IntPtr context);
 
-  enum Phase { Connecting, Live, Resizing, Lost, Closing }
+  enum Phase { Connecting, Live, Draining, Lost, Closing }
   static volatile SessionWindow current;
 #if FIXTURE
   internal static int FixturePort;
@@ -55,7 +55,7 @@ namespace ClaudeVM {
   static int coverTime=12000;
   readonly System.Windows.Forms.Timer coverTimer=new System.Windows.Forms.Timer();
   readonly System.Windows.Forms.Timer awayTimer=new System.Windows.Forms.Timer{Interval=1500};
-  bool retryWanted,replaced,relinking,dragging,savedLogin,full,shownOnce;
+  bool retryWanted,replaced,dragging,full,shownOnce;
   bool dynamicSize=true;
   int lastReason,redraws,textScale,generation,preparing=-1;
   readonly System.Diagnostics.Stopwatch connectionAge=new System.Diagnostics.Stopwatch();
@@ -63,7 +63,7 @@ namespace ClaudeVM {
   double ui;
   readonly double start; // the scale that fonts in points are measured with
   bool scaling;DateTime woke;
-  Size remote,tried;
+  Size remote;
   Guid machine;
   bool clipboard;
   FormBorderStyle normalBorder=FormBorderStyle.Sizable;
@@ -73,7 +73,6 @@ namespace ClaudeVM {
   // Text that did not reach Claude. It stays in memory only, until the user has decided.
   readonly MissedText missed=new MissedText();
   string noteText="";bool noteAgain,barAgain,barPut,barDone;
-  PictureBox still;
   NativeInput native;
   bool imeWanted;int imeTries;
   readonly TitleButton button,draft;
@@ -119,7 +118,7 @@ namespace ClaudeVM {
    resizeTimer.Tick+=delegate{UpdateDisplay();};
    sizeTimer.Tick+=delegate{SettleSize();};
    pasteTimer.Tick+=delegate{TellPaste();};
-   connectTimer.Tick+=delegate{connectTimer.Stop();if(Is(Phase.Connecting)||Is(Phase.Resizing))Lost("连接 Claude 超时",0);};
+   connectTimer.Tick+=delegate{connectTimer.Stop();if(Is(Phase.Connecting)||Is(Phase.Draining))Lost("连接 Claude 超时",0);};
    ResizeBegin+=delegate{dragging=true;};
    ResizeEnd+=delegate{dragging=false;Snap();QueueSize();QueueDisplayUpdate();};
    ClientSizeChanged+=delegate{FitWhileMoving();QueueSize();QueueDisplayUpdate();};
@@ -134,7 +133,7 @@ namespace ClaudeVM {
    Microsoft.Win32.SystemEvents.UserPreferenceChanged+=Preference;
    Microsoft.Win32.SystemEvents.PowerModeChanged+=Power;
    client.OnConnected+=delegate{Connected();};
-   client.OnLoginComplete+=delegate{QueueDisplayUpdate();if(Is(Phase.Resizing))RevealAfter(450);};
+   client.OnLoginComplete+=delegate{QueueDisplayUpdate();};
    client.OnRemoteDesktopSizeChange+=(s,e)=>{remote=new Size(e.width,e.height);QueueDisplayUpdate();QueueSize();};
    client.OnRequestGoFullScreen+=delegate{SetFull(true);};
    client.OnRequestLeaveFullScreen+=delegate{SetFull(false);};
@@ -306,11 +305,9 @@ namespace ClaudeVM {
 
   // ---- connection life cycle ----
   async void Connected(){
+   if(!Is(Phase.Connecting)||preparing==generation)return;
    connectTimer.Stop();
-   if(Is(Phase.Connecting)&&preparing==generation)return;
-   int mine=++generation;
-   if(Is(Phase.Resizing)){RevealAfter(2500);return;}
-   if(!Is(Phase.Connecting))return;
+   int mine=generation;
    // The guest helper waits for its own window. Start it while the picture
    // settles, but do not reveal it early, or dispatch twice for one connection.
    preparing=mine;
@@ -355,16 +352,10 @@ namespace ClaudeVM {
    textScale=wanted;
    if(!IsDisposed&&DisplayFit.Scale(ui*96)!=wanted)TextSize();
   }
-  async void RevealAfter(int delay){
-   int mine=generation;
-   await Task.Delay(delay);
-   if(mine==generation&&Is(Phase.Resizing)&&client.Connected==1)Reveal();
-  }
   void Reveal(){
    Set(Phase.Live);
    lock(sync){replaced=false;retryWanted=false;}
    cover.Visible=false;client.Visible=true;
-   if(still!=null){Controls.Remove(still);still.Dispose();still=null;}
    Opacity=1;
    if(!shownOnce){shownOnce=true;Activate();}
    QuietIme();ReleaseModifiers();ShowStrip();
@@ -379,14 +370,19 @@ namespace ClaudeVM {
    if(Is(Phase.Closing)||!IsHandleCreated)return;
    int extended=0;
    try{extended=(int)client.ExtendedDisconnectReason;}catch{}
-   if(Is(Phase.Resizing)&&!relinking){
-    relinking=true;
-    BeginInvoke((Action)(()=>{try{Link();}catch{Lost("未能按新的窗口大小重新连接",reason);}}));
-    return;
-   }
    if(Is(Phase.Lost))return;
-   lock(sync)replaced=extended==5;
-   BeginInvoke((Action)(()=>Lost(extended==5?"Claude 已在另一个窗口打开":"与 Claude 的连接断开了",reason)));
+   // COM posts callbacks on the UI thread. A queued close belongs to
+   // this generation only. Never attach a second time on a late callback.
+   int mine=generation;
+   BeginInvoke((Action)(()=>{
+    if(mine!=generation||Is(Phase.Closing)||Is(Phase.Lost)||IsDisposed)return;
+    if(Is(Phase.Draining)&&extended!=5){
+     try{Link();}catch{Lost("重新连接 Claude 失败",reason);}
+     return;
+    }
+    lock(sync)replaced=extended==5;
+    Lost(extended==5?"Claude 已在另一个窗口打开":"与 Claude 的连接断开了",reason);
+   }));
   }
   void Lost(string title,int reason){
    if(Is(Phase.Closing)||Is(Phase.Lost)||IsDisposed)return;
@@ -401,7 +397,6 @@ namespace ClaudeVM {
    generation++;
    resizeTimer.Stop();sizeTimer.Stop();connectTimer.Stop();
    client.Visible=false;strip.Visible=false;
-   if(still!=null){Controls.Remove(still);still.Dispose();still=null;}
    Text="Claude · 桌面连接已断开";
    coverTitle.Text=title;
    coverText.Text="正在准备重新连接…"+(reason==0?"":"（代码 "+reason+"）");
@@ -413,11 +408,12 @@ namespace ClaudeVM {
    return reason==2&&connected&&ms>=0&&ms<3000;
   }
   void Link(){
+   generation++;Set(Phase.Connecting);dynamicSize=true;
    connectionAge.Reset();
    Configure(machine,clipboard);
-   savedLogin=Supply(new Login(Files.Root+@"\state",machine));
+   Supply(new Login(Files.Root+@"\state",machine));
 #if FIXTURE
-   if(FixturePort!=0){client.UserName="test";savedLogin=true;}
+   if(FixturePort!=0)client.UserName="test";
 #endif
    connectTimer.Stop();connectTimer.Start();
    client.Connect();
@@ -426,11 +422,15 @@ namespace ClaudeVM {
   void Resume(Guid id,bool textClipboard){
    ShowNote("",false);
    if(Is(Phase.Live)&&client.Connected==1)return;
-   machine=id;clipboard=textClipboard;relinking=false;
-   Set(Phase.Connecting);
+   machine=id;clipboard=textClipboard;
    coverText.Text="线路检查通过，正在打开 Claude…";coverRetry.Enabled=false;
    // A display link that is still open must close first. Its own event then starts the new one.
-   if(client.Connected!=0){Set(Phase.Resizing);client.Disconnect();return;}
+   if(client.Connected!=0){
+    generation++;Set(Phase.Draining);
+    connectTimer.Stop();connectTimer.Start();
+    try{client.Disconnect();}catch{Lost("旧连接尚未关闭",0);}
+    return;
+   }
    Link();
   }
 
@@ -456,7 +456,7 @@ namespace ClaudeVM {
   void Claude(){if(line!=null)line.Tell(new{t="open"});}
   void Heard(Dictionary<string,object> row){
    string kind=row["t"] as string;
-   bool shown=Is(Phase.Live)||Is(Phase.Resizing);
+   bool shown=Is(Phase.Live);
    if(kind=="max"&&shown){
     if(full)SetFull(false);
     else WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
@@ -593,41 +593,25 @@ namespace ClaudeVM {
    if((GetAsyncKeyState(1)&0x8000)!=0){sizeTimer.Start();return;}
    TextSize();
    var wanted=DisplayFit.Remote(ClientSize);
-   if(!DisplayFit.Changed(remote,wanted)){tried=Size.Empty;Stretch(false);client.Size=wanted;return;}
-   // One attempt for each size. If the workstation keeps another size, scale the picture instead.
-   if(tried==wanted){Stretch(true);client.Size=wanted;return;}
+   if(!DisplayFit.Changed(remote,wanted)){Stretch(false);client.Size=wanted;return;}
+   // No display control channel on older xrdp. Changing the window size
+   // must not disconnect the user, capture a screen or replay a login.
+   Stretch(true);client.Size=wanted;
    if(dynamicSize){
     dynamicSize=false;
     try{
      client.UpdateSessionDisplaySettings((uint)wanted.Width,(uint)wanted.Height,(uint)wanted.Width,(uint)wanted.Height,0,100,100);
      AwaitDynamicSize(wanted);
      return;
-    }catch{/* This workstation has no display control channel. Use one quick relink instead. */}
+    }catch{/* Smart sizing stays active until the next connection. */}
    }
-   Relink();
   }
   async void AwaitDynamicSize(Size wanted){
    int mine=generation;
    await Task.Delay(1600);
    if(mine!=generation||!Is(Phase.Live))return;
-   if(DisplayFit.Changed(remote,DisplayFit.Remote(ClientSize)))QueueSize();else dynamicSize=true;
-  }
-  // A size change replaces only the local Hyper-V display link. The Linux session keeps running,
-  // and neither the gateway nor its admission state is touched.
-  void Relink(){
-   tried=DisplayFit.Remote(ClientSize);
-   if(!savedLogin){Stretch(true);return;}
-   if(revealed){HideDraftText();ShowStrip();strip.Update();}
-   var area=client.RectangleToScreen(client.ClientRectangle);
-   try{
-    var shot=new Bitmap(Math.Max(1,area.Width),Math.Max(1,area.Height));
-    if(Form.ActiveForm==this)using(var g=Graphics.FromImage(shot))g.CopyFromScreen(area.Location,Point.Empty,area.Size);
-    still=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.StretchImage,Image=shot,BackColor=Paper};
-    Controls.Add(still);still.BringToFront();
-    if(strip.Visible)strip.BringToFront();
-   }catch(Win32Exception){}catch(ArgumentException){}
-   relinking=false;Set(Phase.Resizing);generation++;
-   client.Disconnect();
+   if(!DisplayFit.Changed(remote,wanted))dynamicSize=true;
+   QueueSize();
   }
 
   // ---- notices ----
@@ -903,7 +887,7 @@ namespace ClaudeVM {
    IntPtr menu=GetSystemMenu(Handle,false);
    if(menu==IntPtr.Zero)return;
    AppendMenu(menu,0x800,UIntPtr.Zero,null);
-   var names=new[]{"添加附件…","添加文件夹…","查看改动和撤销…"};
+   var names=new[]{"添加附件…","授权文件夹…","查看改动和撤销…"};
    for(int i=0;i<names.Length;i++)AppendMenu(menu,0,(UIntPtr)(MenuWish+16*i),names[i]);
    AppendMenu(menu,0x800,UIntPtr.Zero,null);
    AppendMenu(menu,full?8u:0u,(UIntPtr)MenuFull,"全屏\tCtrl+Alt+Break");
@@ -955,7 +939,7 @@ namespace ClaudeVM {
    if(Form.ActiveForm==this && client.CanFocus && !client.ContainsFocus)client.Focus();
   }
   protected override void Dispose(bool disposing){
-   if(disposing){Set(Phase.Closing);resizeTimer.Dispose();sizeTimer.Dispose();connectTimer.Dispose();pasteTimer.Dispose();awayTimer.Dispose();trayTimer.Dispose();coverTimer.Dispose();if(still!=null)still.Dispose();}
+   if(disposing){Set(Phase.Closing);resizeTimer.Dispose();sizeTimer.Dispose();connectTimer.Dispose();pasteTimer.Dispose();awayTimer.Dispose();trayTimer.Dispose();coverTimer.Dispose();}
    base.Dispose(disposing);
   }
   internal void Configure(Guid id,bool textClipboard){

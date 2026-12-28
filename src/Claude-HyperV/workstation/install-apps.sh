@@ -79,6 +79,7 @@ add cinnamon cinnamon-session nemo gvfs-backends udisks2 lightdm slick-greeter x
 stage ws-input
 systemctl mask xrdp.service
 add fcitx5 fcitx5-chinese-addons fcitx5-config-qt fcitx5-frontend-gtk3 fcitx5-frontend-qt5 im-config language-pack-zh-hans xrdp xorgxrdp gnome-keyring libpam-gnome-keyring "firefox=$candidate"
+add xdg-desktop-portal xdg-desktop-portal-gtk python3-gi python3-xlib
 stage ws-claude
 install -m 644 /opt/cvm/key.asc /usr/share/keyrings/claude-desktop-archive-keyring.asc
 echo 'deb [signed-by=/usr/share/keyrings/claude-desktop-archive-keyring.asc] https://downloads.claude.ai/claude-desktop/apt/stable stable main' >/etc/apt/sources.list.d/claude-desktop.list
@@ -86,6 +87,7 @@ python3 -c 'import hashlib,json,pathlib; p=pathlib.Path("/opt/cvm"); assert hash
 add /opt/cvm/claude-desktop.deb
 test "$(dpkg-query -W -f='${Version}' claude-desktop)" = "$(dpkg-deb -f /opt/cvm/claude-desktop.deb Version)"
 stage ws-session
+/usr/bin/python3 -I -B /opt/cvm/portal_install.py
 runuser -u claude -- env HOME=/home/claude im-config -n fcitx5
 install -d -o claude -g claude /home/claude/.config/fcitx5
 if [ ! -e /home/claude/.config/fcitx5/profile ]; then

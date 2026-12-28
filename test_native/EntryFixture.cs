@@ -500,7 +500,7 @@ namespace ClaudeVM {
    var menu=new List<string>();
    w.Invoke((Action)(()=>{IntPtr m=GetSystemMenu(w.Handle,false);for(int i=0;i<GetMenuItemCount(m);i++){var s=new StringBuilder(128);GetMenuString(m,(uint)i,s,128,0x400);if(s.Length>0)menu.Add(s.ToString());}}));
    Console.WriteLine("INFO 标题栏右键："+String.Join(" / ",menu));
-   Check("标题栏右键也能直接用常用操作",new[]{"添加附件…","添加文件夹…","查看改动和撤销…","设置和更多…"}.All(menu.Contains)&&!menu.Any(x=>x.Contains("工作机")||x.Contains("线路")));
+   Check("标题栏右键区分附件和文件夹授权",new[]{"添加附件…","授权文件夹…","查看改动和撤销…","设置和更多…"}.All(menu.Contains)&&!menu.Any(x=>x.Contains("工作机")||x.Contains("线路")));
    w.Invoke((Action)(()=>w.Size=new Size(1366,768)));Thread.Sleep(900);RightClick(knob);
   }
 
@@ -533,7 +533,7 @@ namespace ClaudeVM {
    w.Invoke((Action)(()=>at=knob.Bounds));
    Check("点标题栏的菜单，就在按钮下面打开",open&&Math.Abs(box.Right-at.Right)<=3&&Math.Abs(box.Top-at.Bottom)<=3);
    Console.WriteLine("INFO 窗口里的菜单："+String.Join(" / ",top));
-   Check("常用操作都在第一层，后台放在最后",top.Take(6).SequenceEqual(new[]{"添加附件…","添加文件夹…","查看改动和撤销…","Claude 保存的文件","文件夹权限和工具…","用 Windows 输入法打字"})&&top.Skip(6).SequenceEqual(new[]{"设置","更新虚拟机里的 Claude…","后台管理","关闭窗口（虚拟机继续运行）","安全关机（关闭虚拟机，释放内存）…"}));
+   Check("常用操作都在第一层，后台放在最后",top.Take(6).SequenceEqual(new[]{"添加附件…","授权文件夹…","查看改动和撤销…","Claude 保存的文件","文件夹权限和工具…","用 Windows 输入法打字"})&&top.Skip(6).SequenceEqual(new[]{"设置","更新虚拟机里的 Claude…","后台管理","关闭窗口（虚拟机继续运行）","安全关机（关闭虚拟机，释放内存）…"}));
    ToolStripMenuItem settings=null,behind=null;On(()=>{settings=Find(menu.Items,"设置");behind=Find(menu.Items,"后台管理");});
    Together("entry-menu",knob,menu);
    On(()=>settings.ShowDropDown());Thread.Sleep(250);Together("entry-settings",knob,menu,settings.DropDown);On(()=>settings.HideDropDown());
@@ -707,11 +707,32 @@ namespace ClaudeVM {
   static void Tell(string name){
    using(var c=new TcpClient()){c.Connect("127.0.0.2",command);var s=c.GetStream();s.ReadTimeout=5000;var b=Encoding.UTF8.GetBytes(name+"\n");s.Write(b,0,b.Length);s.ReadByte();}
   }
+  delegate bool VisitShell(IntPtr hwnd,IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window,VisitShell visitor,IntPtr data);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h,StringBuilder name,int count);
   static void Folder(){
-   string chosen="x";var t=new Thread(()=>chosen=FolderPicker.Choose());t.SetApartmentState(ApartmentState.STA);t.IsBackground=true;t.Start();
-   IntPtr h=IntPtr.Zero;bool open=Until(12000,()=>(h=FindWindow("#32770",FolderPicker.Title))!=IntPtr.Zero);
-   Thread.Sleep(400);if(open)PostMessageW(h,0x111,(IntPtr)2,IntPtr.Zero);
-   Check("选文件夹用的是 Windows 熟悉的窗口，取消后什么都不做",open&&t.Join(8000)&&chosen==null);
+   foreach(string mode in new[]{"menu","folder","file","files"}){
+    string[] chosen=null;
+    var t=new Thread(()=>{
+     if(mode=="menu"){if(FolderPicker.Choose()==null)chosen=new string[0];}
+     else chosen=FolderPicker.Select(mode,IntPtr.Zero,true);
+    });t.SetApartmentState(ApartmentState.STA);t.IsBackground=true;t.Start();
+    string title=mode=="menu"?FolderPicker.Title:mode=="folder"?"选择文件夹，允许 Claude 读写其中的文件":"为 Claude 选择附件";
+    IntPtr h=IntPtr.Zero;bool open=Until(12000,()=>(h=FindWindow("#32770",title))!=IntPtr.Zero);
+    bool shell=false,modern=false;
+    if(open){
+     Until(3500,()=>{
+      EnumChildWindows(h,(child,data)=>{
+       var name=new StringBuilder(128);GetClassNameW(child,name,128);
+       shell|=name.ToString()=="SHELLDLL_DefView";modern|=name.ToString()=="DirectUIHWND";
+       return true;
+      },IntPtr.Zero);
+      return shell&&modern;
+     });
+     PostMessageW(h,0x111,(IntPtr)2,IntPtr.Zero);
+    }
+    Check("Windows 资源管理器选框取消 "+mode,open&&t.Join(8000)&&shell&&modern&&chosen!=null&&chosen.Length==0);
+   }
   }
  }
 }

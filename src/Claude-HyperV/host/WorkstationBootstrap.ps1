@@ -136,10 +136,35 @@ function Assert-DesktopThemeMedia([switch]$Legacy,[switch]$Transfer) {
  & $Python -B "$Root\host\$tool" $verify
  if($LASTEXITCODE){throw 'Desktop update media verification failed'}
 }
-function Install-DesktopThemeMedia {
+function Restore-PickerMedia {
+ $vm=Get-DesktopOwner
+ $dvd=@(Get-VMDvdDrive -VM $vm)
+ if($dvd.Count -ne 1 -or $dvd[0].Path -ne "$Root\media\ws-picker-v1.iso"){throw 'Unexpected picker drive'}
+ Assert-DesktopThemeMedia -Transfer | Out-Null
+ Set-VMDvdDrive -VMDvdDrive $dvd[0] -Path "$Root\media\ws-transfer-v1.iso" -ErrorAction Stop
+ if((Get-VMDvdDrive -VM $vm).Path -ne "$Root\media\ws-transfer-v1.iso"){throw 'Desktop media restore failed'}
+}
+function Mount-PickerMedia($VM) {
+ $digest=(Get-FileHash -LiteralPath "$Root\workstation\picker_portal.py" -Algorithm SHA256).Hash.ToLowerInvariant()
+ $done="$Root\state\picker-v1-$($VM.Id.ToString('D'))-$digest.ready"
+ if([IO.File]::Exists($done)){return $false}
+ $dvd=@(Get-VMDvdDrive -VM $VM)
+ if($vm.State -ne 'Off' -or $dvd.Count -ne 1 -or $dvd[0].Path -ne "$Root\media\ws-transfer-v1.iso"){throw 'Unexpected picker media baseline'}
+ & $Python -B "$Root\host\bloom_media.py" --build-picker | Out-Null
+ if($LASTEXITCODE){throw 'Picker media verification failed'}
+ Set-VMDvdDrive -VMDvdDrive $dvd[0] -Path "$Root\media\ws-picker-v1.iso" -ErrorAction Stop
+ if((Get-VMDvdDrive -VM $VM).Path -ne "$Root\media\ws-picker-v1.iso"){throw 'Picker media readback failed'}
+ return $true
+}
+function Install-DesktopThemeMedia([switch]$Picker) {
  . "$Root\host\DesktopConnect.ps1"
  $vm=Get-DesktopOwner
  $disk=@(Get-VMHardDiskDrive -VM $vm);$dvd=@(Get-VMDvdDrive -VM $vm)
+ if($vm.State -eq 'Off' -and $dvd.Count -eq 1 -and $dvd[0].Path -eq "$Root\media\ws-picker-v1.iso"){
+  # A host shutdown can interrupt the temporary swap. Never boot stale media.
+  Restore-PickerMedia
+  $dvd=@(Get-VMDvdDrive -VM $vm)
+ }
  $image="$Root\media\ws-transfer-v1.iso";$old="$Root\media\ws-session-v4.iso";$prior="$Root\media\ws-theme-v1.iso";$bloom="$Root\media\ws-theme-v2.iso"
  $os=@($disk|Where-Object {$_.Path -eq "$Root\vm\WS\ubuntu-noble.vhdx" -and $_.ControllerType -eq 'SCSI' -and $_.ControllerNumber -eq 0 -and $_.ControllerLocation -eq 0})
  if($vm.State -ne 'Off' -or $vm.Generation -ne 2 -or $vm.EnhancedSessionTransportType -ne 'HvSocket' -or $os.Count -ne 1 -or @($disk|Where-Object Path -notin @("$Root\vm\WS\ubuntu-noble.vhdx","$Root\shared\CVMFILES.vhdx")).Count -or $dvd.Count -ne 1 -or $dvd[0].Path -notin @($old,$prior,$bloom,$image)){throw 'Desktop update media or VM identity mismatch'}
@@ -151,6 +176,7 @@ function Install-DesktopThemeMedia {
   Set-VMDvdDrive -VMDvdDrive $dvd[0] -Path $image -ErrorAction Stop
  }
  if((Get-VMDvdDrive -VM $vm).Path -ne $image){throw 'Desktop update media readback failed'}
+ if($Picker){return Mount-PickerMedia $vm}
 }
 # The first installation has set up login, clipboard rule and folders by itself. What remains is the disc that belongs to this state.
 # It is changed while the workstation runs, after the same checks as with the workstation shut down.

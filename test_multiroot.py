@@ -47,6 +47,47 @@ class MultiRoot(Work):
         self.assertEqual("old",self.send(f"Get-Content -LiteralPath '{self.dest}'")["stdout"].strip())
         self.assertFalse(self.asked)
 
+    def test_literal_payload_is_not_another_destination(self):
+        payload=self.folder("资料")/"待发.txt"
+        for command in (f"Set-Content '{self.dest}' '{payload}' -Encoding utf8",
+                        f"Add-Content -Encoding utf8 -LiteralPath '{self.dest}' '{payload}'",
+                        f"Set-Content -Value '{payload}' -Encoding utf8 -Path '{self.dest}'"):
+            self.assertEqual([(self.dest,False)], commands.abroad(command,"powershell",self.p,[],(f.BASE,f.VM)))
+            self.assertEqual(1,self.send(command)["changed_files"])
+            self.assertIn(str(payload),self.dest.read_text(encoding="utf-8-sig"))
+            self.assertFalse(self.review(self.title,"undo","*")["changes"])
+            self.assertEqual(b"old",self.dest.read_bytes())
+        self.assertFalse(payload.exists())
+        self.assertFalse(self.asked)
+
+    def test_destination_first_retains_receiver_file_for_undo(self):
+        target=self.other/self.source.name
+        target.write_bytes(b"old")
+        os.utime(self.source,ns=(target.stat().st_atime_ns,target.stat().st_mtime_ns))
+        line=f"Copy-Item -Destination '{self.other}' -LiteralPath '{self.source}' -Force"
+        self.assertEqual([(target,False)],commands.abroad(line,"powershell",self.p,[],(f.BASE,f.VM)))
+        self.assertEqual(1,self.send(line)["changed_files"])
+        self.assertEqual(b"new",target.read_bytes())
+        self.assertFalse(self.review(self.title,"undo","*")["changes"])
+        self.assertEqual(b"old",target.read_bytes())
+
+    def test_ambiguous_write_retains_all_receivers(self):
+        for line in (f"Set-Content -Path '{self.source}','{self.dest}' -Value 'v'",
+                     f"Write-Output 'v' | Set-Content '{self.source}','{self.dest}'",
+                     f"Set-Content -Path '{self.source}' -Unknown '{self.dest}'"):
+            found=commands.abroad(line,"powershell",self.p,[],(f.BASE,f.VM))
+            self.assertIn((self.source,False), found)
+            self.assertIn((self.dest,False), found)
+        line=f"Set-Content '{self.source}' 'data'; Copy-Item '{self.source}' '{self.dest}'"
+        self.assertEqual([(self.source,False),(self.dest,False)],commands.abroad(line,"powershell",self.p,[],(f.BASE,f.VM)))
+
+    def test_pattern_does_not_hide_a_protected_input_path(self):
+        for line in (f"Select-String -Pattern 'abc' '{f.BASE}'",
+                     f"Set-Content -Value 'abc' -LiteralPath '{f.BASE}'"):
+            with self.assertRaises(f.access.Refusal):
+                commands.check(line,"powershell",self.p,(f.BASE,f.VM))
+        commands.check(f"Select-String -Pattern '{f.BASE}' -LiteralPath '{self.source}'","powershell",self.p,(f.BASE,f.VM))
+
     def test_copied_timestamp_does_not_hide_changed_bytes(self):
         os.utime(self.source,ns=(self.dest.stat().st_atime_ns,self.dest.stat().st_mtime_ns))
         reply=self.send(self.copy)

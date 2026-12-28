@@ -218,6 +218,10 @@ class Wire(unittest.TestCase):
             real = Path(folder)/"季度 报告"; real.mkdir(); (real/"说明.md").write_text("原文", "utf-8"); s = lab.session()
             self.assertIsNotNone(s.call("read_file", path="季度 报告/说明.md")[1])
             reply = window("--add", str(real)); self.assertEqual("季度 报告", reply["name"]); self.assertEqual([("季度 报告", True)], [(p["name"], p["added"]) for p in reply["projects"]])
+            with patch.dict(os.environ, CVM_STRICT="0"):
+                self.assertEqual({"strict": False, "projects": []}, window("--overview", ""))
+            with patch.dict(os.environ, CVM_STRICT="1"):
+                self.assertEqual({"strict": True, "projects": window("--list", "")["projects"]}, window("--overview", ""))
             self.assertEqual([("季度 报告", str(real), False)], [(p["name"], p["folder"], p["offline"]) for p in window("--list", "")["projects"]])
             away = real.rename(real.with_name("挪走")); self.assertEqual([("季度 报告", True)], [(p["name"], p["offline"]) for p in window("--list", "")["projects"]]); away.rename(real)
             value, error = s.call("read_file", path="季度 报告/说明.md"); self.assertEqual((None, "原文"), (error, value and value["text"]))

@@ -62,6 +62,41 @@ class Update(unittest.TestCase):
         self.h.EARLIER = frozenset(self.h.digest(v) for v in self.old.values())
         return self.everything()
 
+    def cold_bundle(self):
+        files = dict(self.new, **{"drive_link.py": b"# link", "drive_mount.py": b"# mount"})
+        return {"release": "1.7", "files": {name: blob.decode() for name, blob in files.items()}}
+
+    def test_cold_picker_older_pair_undo(self):
+        self.h.apply(self.home, self.old, {"claude_window.py", "native_ime.py"}, self.key, "1.5", run=False)
+        old = self.h.installed(self.home)
+        bundle = self.cold_bundle()
+        self.assertTrue(self.h.cold_picker(self.home, bundle))
+        self.assertEqual(self.h.pair_key(self.home), self.key)
+        self.assertIn("drive_mount.py", self.h.installed(self.home))
+        self.assertNotIn("ctrl_v.py", self.h.installed(self.home))
+        self.assertFalse(list(self.base.glob("*.ran")))
+        saved = self.h.backups(self.home)
+        self.assertTrue(self.h.cold_picker(self.home, bundle))
+        self.assertEqual(saved, self.h.backups(self.home))
+        self.assertEqual(self.h.undo(self.home, run=False), [])
+        self.assertEqual(self.h.installed(self.home), old)
+        self.assertEqual(self.h.pair_key(self.home), self.key)
+
+    def test_cold_picker_no_pair_or_edited(self):
+        bundle = self.cold_bundle()
+        self.assertFalse(self.h.cold_picker(self.home, bundle))
+        self.assertFalse(self.base.exists())
+        self.h.apply(self.home, self.old, {"claude_window.py"}, self.key, "1.5", run=False)
+        (self.base / "claude_window.py").write_bytes(b"# local edit")
+        before = self.everything()
+        with self.assertRaises(self.h.Edited):
+            self.h.cold_picker(self.home, bundle)
+        self.assertEqual(self.everything(), before)
+        bundle["files"]["windows_files.py"] = "# invalid"
+        with self.assertRaises(ValueError):
+            self.h.cold_picker(self.home, bundle)
+        self.assertEqual(self.everything(), before)
+
     def test_first_setup(self):
         done = self.h.apply(self.home, self.new, {row[0] for row in self.h.HELPERS}, self.key, "1.2")
         self.assertEqual(len(done), 9)

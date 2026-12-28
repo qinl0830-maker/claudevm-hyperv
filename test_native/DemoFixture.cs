@@ -18,6 +18,20 @@ static class SelectSample {
         var check=(List<CheckBox>)type.GetField("choices",Access).GetValue(controller);
         var go=(Button)type.GetField("submit",Access).GetValue(controller);
         if(go.IsEnabled || check.Count!=3 || check.Exists(c=>c.IsChecked!=false))return 4;
+        var win=(Window)type.GetField("win",Access).GetValue(controller);
+        var all=(Button)win.FindName("SelectAll");
+        if(all.Visibility!=Visibility.Visible)return 7;
+        all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(!go.IsEnabled || check.Exists(c=>c.IsChecked!=true) || type.GetField("result",Access).GetValue(controller)!=null)return 8;
+        all.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if(go.IsEnabled || check.Exists(c=>c.IsChecked!=false))return 9;
+        var warning=js.Deserialize(input,type.GetNestedType("View"));
+        var batch=warning.GetType().GetProperty("current").GetValue(warning,null);
+        var first=((Array)batch.GetType().GetProperty("files").GetValue(batch,null)).GetValue(0);
+        first.GetType().GetProperty("missing").SetValue(first,"表格 1 个",null);
+        var flagged=Activator.CreateInstance(type,Access,null,new object[]{warning},null);
+        var flaggedWindow=(Window)type.GetField("win",Access).GetValue(flagged);
+        if(((Button)flaggedWindow.FindName("SelectAll")).Visibility!=Visibility.Collapsed)return 10;
         foreach(var box in check) {
             var top=box.Content as DockPanel;
             if(top==null || top.Children.Count!=3 || !(((TextBlock)top.Children[2]).Text.Contains(".")))return 6;

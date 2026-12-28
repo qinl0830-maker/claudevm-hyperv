@@ -100,13 +100,16 @@ namespace ClaudeVM {
    Console.WriteLine("END");
   }
   static void Resize(){
+   int before=Links();
    On(()=>{w.WindowState=FormWindowState.Normal;w.Size=new Size(1101,760);});
-   bool ok=Until(9000,()=>Links()==2&&Phase()=="Live");
-   Size area=Size.Empty;On(()=>area=w.ClientSize);
-   var last=Events("connected").Last();
-   Check("拉伸后画面换成新尺寸（"+last["width"]+"x"+last["height"]+"）",ok&&(int)last["width"]==(area.Width&~3)&&(int)last["height"]==area.Height);
-   Thread.Sleep(2300);
-   Check("一次拉伸只换一次画面",Links()==2);
+   Thread.Sleep(3100);
+   bool fits=false;
+   On(()=>{var rdp=Field<Control>(w,"client");fits=rdp.Visible&&rdp.Size==DisplayFit.Remote(w.ClientSize);});
+   Check("没有动态分辨率通道时画面也填满新尺寸",fits);
+   Check("调整窗口不重建桌面连接",Links()==before&&Phase()=="Live");
+   On(()=>w.Size=new Size(990,680));
+   Thread.Sleep(2600);
+   Check("再次拉伸也保留原会话",Links()==before&&Phase()=="Live");
   }
   static void Minimise(){
    int before=Links();
@@ -175,10 +178,20 @@ namespace ClaudeVM {
    Check("最小化不使用空窗口的位置",NativeInput.Anchor(Size.Empty,Rectangle.Empty,desk,hit).IsEmpty);
    var oldLine=new Rectangle(200,400,1,40);
    Check("放大桌面中的旧行以本地点击位置为准",NativeInput.ClickAnchor(area,oldLine,desk,hit,oldLine).Contains(hit));
+   Check("点击底部输入框，正文光标抖动两个像素仍算旧位置",NativeInput.ClickAnchor(area,new Rectangle(202,398,1,40),desk,hit,oldLine).Contains(hit));
+   Check("重新聚焦后首次点击，旧位置在正文中间",NativeInput.ClickAnchor(area,oldLine,desk,hit,Rectangle.Empty).Contains(hit));
    Check("同一行右侧空白处点击按实际行末定位",NativeInput.ClickAnchor(area,oldLine,desk,new Point(510,209),oldLine).X==100);
    Check("新光标与点击不同也优先采用新光标",NativeInput.ClickAnchor(area,new Rectangle(302,200,1,40),desk,hit,oldLine).Location==new Point(151,100));
 
    int passed=ime.Passed;
+   Tell("body_jitter");
+   PostMessageW(ime.Window,0x201,(IntPtr)1,(IntPtr)((424<<16)|540));
+   PostMessageW(ime.Window,0x202,IntPtr.Zero,(IntPtr)((424<<16)|540));
+   bool probed=Until(1800,()=>Events("jitter_probe").Any()&&Field<Rectangle>(ime,"sourceCaret").X==102);
+   var aim=ime.Caret;
+   Console.WriteLine("INFO click "+hit+" effective "+aim+" measured="+probed);
+   Check("点击输入框后正文坐标持续抖动，系统拼音和候选位置仍在点击处",
+         probed&&aim.Contains(hit)&&ReportedPosition(aim)&&Texts().Count==0);
    Tell("late_click");PostMessageW(ime.Window,0x202,IntPtr.Zero,(IntPtr)((226<<16)|338));
    Check("空白处点击的首个回执滞后时，无须方向键也跟到行末",
       Until(2300,()=>Events("first_probe").Any()&&Math.Abs(ime.Caret.X-158)<=2)&&ime.Passed==passed);

@@ -262,6 +262,42 @@ class Report(Folder):
             self.git("reset", "-q", "--hard", packed)
 
 
+class PortalPayload(unittest.TestCase):
+    def setUp(self):
+        self.check = object.__new__(v.Check)
+        self.check.product = PRODUCT
+        self.check.read = committed
+        self.check.commit = "fixture"
+        self.check.show = lambda _, n: (ROOT/n).read_bytes()
+        self.check.failed = 0
+
+    def test_real_manifest_and_legacy_disc_only(self):
+        files = self.check.portal_payload()
+        self.assertEqual(len(files), 4)
+        self.assertTrue(all(name.startswith("Claude-HyperV/workstation/picker-packages/") for name in files))
+        self.check.product = []
+        self.assertEqual(self.check.portal_payload(), {})
+
+    def test_unknown_or_mismatched_digest(self):
+        source = committed("Claude-HyperV/workstation/portal_install.py")
+        self.check.read = lambda _: re.sub(rb"[0-9a-f]{64}", b"0"*64, source, count=1)
+        with self.assertRaises(ValueError):
+            self.check.portal_payload()
+
+    def test_missing_extra_or_corrupt_dependencies(self):
+        self.check.portal_payload = lambda: {"a.deb": (3, hashlib.sha256(b"pkg").hexdigest())}
+        for entries, ok in [({"a.deb": b"pkg"}, True), ({}, False), ({"a.deb": b"bad"}, False),
+                            ({"a.deb": b"pkg", "other.deb": b""}, False), ({"a.deb": b"pkg!"}, False)]:
+            with self.subTest(entries=entries), zipfile.ZipFile(io.BytesIO(), "w") as z:
+                z.writestr("client.iso", b"")
+                for name, contents in entries.items():
+                    z.writestr(name, contents)
+                self.check.failed = 0
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.check.check_extras(z, z.namelist(), "client.iso")
+                self.assertEqual(self.check.failed == 0, ok)
+
+
 class Texts(unittest.TestCase):
     def test_literals(self):
         source = r'''a="普通一句话"; // "注释里的一句"

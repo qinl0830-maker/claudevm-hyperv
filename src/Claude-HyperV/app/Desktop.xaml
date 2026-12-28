@@ -32,7 +32,7 @@
   </Grid><ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.50"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
  </Window.Resources>
  <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#FAF9F5"><StackPanel Margin="30,20,30,20" MaxWidth="820">
-  <DockPanel Margin="2,0,2,16"><Button Name="Help" DockPanel.Dock="Right" Content="使用教程" Margin="10,0,0,0" VerticalAlignment="Center"/><StackPanel Orientation="Horizontal"><TextBlock Text="ClaudeVM" FontFamily="Georgia" FontSize="28"/><TextBlock Text="1.6 正式修订版" Style="{StaticResource Small}" VerticalAlignment="Bottom" Margin="10,0,0,5"/></StackPanel></DockPanel>
+  <DockPanel Margin="2,0,2,16"><Button Name="Help" DockPanel.Dock="Right" Content="使用教程" Margin="10,0,0,0" VerticalAlignment="Center"/><StackPanel Orientation="Horizontal"><TextBlock Text="ClaudeVM" FontFamily="Georgia" FontSize="28"/><TextBlock Text="1.7 正式版" Style="{StaticResource Small}" VerticalAlignment="Bottom" Margin="10,0,0,5"/></StackPanel></DockPanel>
 
   <Border Style="{StaticResource Card}"><StackPanel>
    <Border Name="Badge" HorizontalAlignment="Left" Background="#EEECE7" CornerRadius="14" Padding="13,5,15,5" AutomationProperties.Name="保护状态"><StackPanel Orientation="Horizontal">
@@ -46,11 +46,20 @@
   </StackPanel></Border>
 
   <Border Name="Folders" AllowDrop="True" Style="{StaticResource Card}"><StackPanel>
-   <TextBlock Text="Claude 能用的文件夹" Style="{StaticResource Title}"/>
-   <TextBlock Text="把文件夹拖到这里就行，以后由 Claude 自己读写，文件一直留在原处。" TextWrapping="Wrap" LineHeight="22" Foreground="#6B6860" FontSize="13" Margin="0,5,0,0"/>
-   <StackPanel Name="FolderList" Margin="0,12,0,0"/>
+   <StackPanel Orientation="Horizontal">
+    <TextBlock Text="本机文件" Style="{StaticResource Title}" VerticalAlignment="Center"/>
+    <Border Name="FileModeBadge" Visibility="Collapsed" Background="#F1EEE7" Padding="9,3" Margin="10,0,0,0" CornerRadius="11">
+     <TextBlock Name="FileMode" Foreground="#5E594F" FontSize="12"/>
+    </Border>
+   </StackPanel>
+   <TextBlock Name="FileAccess" Text="正在读取文件访问设置…" TextWrapping="Wrap" LineHeight="22" Foreground="#6B6860" FontSize="13" Margin="0,5,0,0"/>
+   <StackPanel Name="FolderList" Visibility="Collapsed" Margin="0,12,0,0"/>
    <TextBlock Name="FolderSaid" Visibility="Collapsed" TextWrapping="Wrap" LineHeight="22" Margin="0,8,0,0"/>
-   <WrapPanel Margin="0,12,0,0"><Button Name="AddFolder" Content="添加文件夹…" ToolTip="也可以把文件夹直接拖到这里，或拖进 Claude 窗口。"/><Button Name="ReviewFiles" Content="项目与改动" ToolTip="查看 Claude 改了什么，确认、撤销或恢复。"/><Button Name="ProjectTools" Content="授权与工具" ToolTip="查看 Claude 能用哪些文件夹、做过什么，随时收回。也能管理工作机里的工具。"/></WrapPanel>
+   <WrapPanel Margin="0,12,0,0">
+    <Button Name="AddFolder" Content="授权文件夹…" Visibility="Collapsed" ToolTip="也可以把文件夹拖到这里或 Claude 窗口。"/>
+    <Button Name="ReviewFiles" Content="查看改动和撤销" ToolTip="按项目查看文件改动，确认、撤销或恢复。"/>
+    <Button Name="ProjectTools" Content="授权与工具" ToolTip="查看或收回文件夹授权，管理工作盘、工具和严格隔离模式。"/>
+   </WrapPanel>
   </StackPanel></Border>
 
   <Border Style="{StaticResource Card}" Padding="22,10"><Expander Name="Settings"><Expander.Header><StackPanel><TextBlock Text="高级设置" Style="{StaticResource Title}"/><TextBlock Text="线路、密码、窗口大小、更新和诊断，平时用不到" Style="{StaticResource Small}" Margin="0,2,0,0"/></StackPanel></Expander.Header><StackPanel Margin="0,8,0,4">
@@ -110,7 +119,7 @@
    </StackPanel></Expander></Border>
 
    <Border Style="{StaticResource Row}"><Expander Name="Manual"><Expander.Header><TextBlock Text="手动传文件和批量改副本" FontWeight="SemiBold"/></Expander.Header><StackPanel Style="{StaticResource Inside}">
-    <TextBlock Style="{StaticResource Small}" LineHeight="20" Text="平时用不到。上面那些文件夹里的文件，Claude 会自己读写；单个文件可以直接拖进 Claude 窗口。只有临时想把几个文件搬到工作机桌面，或从那里取回时，才用这里。"/>
+    <TextBlock Style="{StaticResource Small}" LineHeight="20" Text="要把文件复制到工作机桌面或从那里取回时才用这里。单个附件可以直接拖进 Claude 窗口。"/>
     <Border Name="DropBox" AllowDrop="True" Background="#FAF9F5" BorderBrush="#DDD9D0" BorderThickness="1" CornerRadius="10" Padding="16,13" Margin="0,10,0,12"><StackPanel>
      <TextBlock Name="Picked" Text="把电脑上的文件拖到这里，就会发到虚拟机。" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="44"/>
      <WrapPanel Margin="0,10,0,0"><Button Name="Send" Content="选择文件并发送…"/><Button Name="Receive" Content="取回到电脑"/><Button Name="Folder" Content="打开接收文件夹"/><Button Name="Prepare" Visibility="Collapsed" Content="连接传输盘" ToolTip="重试连接工作机的专用传输盘。"/></WrapPanel>

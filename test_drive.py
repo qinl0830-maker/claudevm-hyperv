@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from test_collab import Base, f, grants, places
 from dev import drive_link as wire
+from dev import drive_mount as mount
 import drive_host as drive
 
 
@@ -41,6 +42,28 @@ class Folders(Base):
             row = self.host(dict(packet, offset=i, data=base64.b64encode(part).decode(), end=i+len(part)==len(body)))
         return row
 
+    def test_mount_ack_is_bound_to_machine_and_local_revision(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp, patch.object(f, "VM", Path(tmp).resolve()):
+            state = f.VM / "state"
+            state.mkdir()
+            machine = "88888888-1234-4abc-bbbb-aaaaaaaaaaaa"
+            (state / "WS.id").write_text(machine)
+            folder = f.VM / "workstation"
+            folder.mkdir()
+            (folder / "picker_portal.py").write_bytes(b"fixture")
+            digest = hashlib.sha256(b"fixture").hexdigest()
+            for bad in ("../outside", 1, {}, "0" * 64):
+                self.host(dict(op="status", picker=bad))
+            self.host(dict(op="status", picker=digest, path="bad"))
+            self.assertFalse(list(state.glob("*.ready")))
+            for _ in range(2):
+                self.assertTrue(self.host(dict(op="status", picker=digest))["enabled"])
+            marker, = state.glob("*.ready")
+            self.assertEqual(marker.name, "picker-v1-%s-%s.ready" % (machine, digest))
+            self.assertEqual(marker.stat().st_size, 0)
+
     def test_only_shared(self):
         (self.projects/"未交给 Claude").mkdir()
         self.assertEqual([x[0] for x in self.host(dict(op="list",path="/"))["entries"]],[self.project])
@@ -54,10 +77,9 @@ class Folders(Base):
         new = self.root/"另一处"/"资料"
         new.mkdir(parents=True)
         (new.parent / "pyproject.toml").touch()
-        with patch.object(drive,"_picker_dialog",return_value=new), patch.object(dev.review,"confirm",return_value=True) as card:
-            drive._picker.acquire()
-            drive._select()
-            self.assertEqual(card.call_count,1)
+        with patch.object(drive,"_picker_dialog",return_value=[new]), patch.object(dev.review,"confirm") as card:
+            self.assertEqual(self.pick("folder"), {"folder":"/资料"})
+            card.assert_not_called()
         self.assertTrue(places.inside(new))
         self.assertFalse(places.inside(new.parent))
         self.assertIn("资料",dict(self.host(dict(op="list",path="/"))["entries"]))
@@ -66,10 +88,147 @@ class Folders(Base):
         import dev.review
         new=self.root/"取消"
         new.mkdir()
-        with patch.object(drive,"_picker_dialog",return_value=new), patch.object(dev.review,"confirm",return_value=False):
-            drive._picker.acquire()
-            drive._select()
+        with patch.object(drive,"_picker_dialog",return_value=[]) as dialog:
+            self.assertEqual(self.pick("folder"), {})
+            dialog.assert_called_once()
         self.assertFalse(places.inside(new))
+
+    def pick(self, kind):
+        self.assertTrue(self.host(dict(op="choose",kind=kind)))
+        for _ in range(200):
+            value=self.host(dict(op="chosen"))
+            if value is not None:
+                return value
+            time.sleep(.01)
+        self.fail("picker timed out")
+
+    def test_uploads_are_immutable_not_a_folder_grant(self):
+        root=self.root/"private"
+        root.mkdir()
+        files=[root/"一.txt",root/"two.txt"]
+        for i,p in enumerate(files):
+            p.write_bytes(b"local"+bytes([65+i]))
+        for n,kind in enumerate(("file","files"),1):
+            with patch.object(drive,"_picker_dialog",return_value=files[:n]):
+                reply=self.pick(kind)
+                self.assertEqual(reply,{"files":[(p.name,6) for p in files[:n]]})
+            files[0].write_bytes(b"future")
+            self.assertEqual(base64.b64decode(self.host(dict(op="selected",index=0,offset=0))),b"localA")
+            for i in [-1,n,False]:
+                with self.assertRaises(OSError):
+                    self.host(dict(op="selected",index=i,offset=0))
+            self.host(dict(op="dismiss"))
+            with self.assertRaises(OSError):
+                self.host(dict(op="selected",index=0,offset=0))
+            files[0].write_bytes(b"localA")
+            self.assertFalse(places.inside(root))
+
+    def test_no_path_command_or_title_from_vm(self):
+        with patch.object(drive,"_picker_dialog") as dialog:
+            for args in [dict(kind="file",path="x"),dict(kind="file",title="x"),dict(kind="powershell"),
+                         dict(kind="folder",confirmed=True),dict(kind=["files"])]:
+                with self.assertRaises(OSError):
+                    self.host(dict(op="choose",**args))
+            with patch.object(drive,"strict",return_value=True), self.assertRaises(OSError):
+                self.host(dict(op="choose",kind="file"))
+            dialog.assert_not_called()
+
+    def test_picker_sensitive_and_partial_selection(self):
+        folder=self.root/".ssh"
+        folder.mkdir()
+        p=folder/"id_rsa"
+        p.write_bytes(b"dummy")
+        for kind,paths in [("folder",[folder]),("files",[self.p,p]),("file",[p]),("folder",[f.BASE])]:
+            with patch.object(drive,"_picker_dialog",return_value=paths):
+                self.assertEqual(self.pick(kind),{})
+                self.host(dict(op="dismiss"))
+        self.assertFalse(places.inside(folder))
+
+    def test_strict_during_dialog_revokes_pending(self):
+        done=threading.Event()
+        def wait(kind,stop):
+            stop.wait(2)
+            done.set()
+            return [self.root]
+        with patch.object(drive,"_picker_dialog",side_effect=wait):
+            self.assertTrue(self.host(dict(op="choose",kind="folder")))
+            self.assertFalse(self.host(dict(op="choose",kind="folder")))
+            with patch.object(drive,"strict",return_value=True):
+                self.assertFalse(self.host(dict(op="status"))["enabled"])
+            self.assertTrue(done.wait(1))
+        self.assertFalse(places.inside(self.root))
+
+    def test_existing_folder_uses_exact_subdirectory_and_invalidates_cache(self):
+        child=self.outside/"下一级"
+        child.mkdir()
+        drivefs=mount.Drive()
+        class Calls:
+            closed=threading.Event()
+            def call(_,op,timeout=None,**kwargs):
+                return self.host(dict(op=op,**kwargs))
+        drivefs.attach(Calls())
+        drivefs.listing("/")
+        with patch.object(drive,"_picker_dialog",return_value=[child]):
+            paths=mount.pick_paths(drivefs,self.root,"folder",lambda t:threading.Event().wait(t))
+        self.assertEqual(paths,[self.root/self.project/child.name])
+        self.assertFalse(drivefs.lists)
+        self.assertEqual(list(places.names()),[self.project])
+        self.assertIsNone(self.host.picking)
+
+    def test_picker_scope_and_limits(self):
+        root=self.root/"uploads"
+        root.mkdir()
+        oversized=root/"large.txt"
+        with oversized.open("wb") as out:
+            out.truncate(wire.LIMIT+1)
+        secret=root/"Cookies"
+        secret.write_bytes(b"fixture")
+        for files in ([oversized],[secret],[self.p,self.p],[self.p]*11):
+            with self.assertRaises((ValueError,OSError)):
+                drive._attachments(files)
+        self.assertFalse(places.inside(root))
+
+    def test_timeout_cannot_replay_or_leave_live_selection(self):
+        calls=[]
+        class Silent:
+            closed=threading.Event()
+            def call(_,op,timeout=None,**args):
+                calls.append(op)
+                if op=="status":return dict(enabled=True)
+                if op=="chosen":
+                    self.assertLessEqual(timeout,3)
+                    raise TimeoutError()
+                return True
+        view=mount.Drive()
+        view.attach(Silent())
+        with self.assertRaises(TimeoutError):
+            mount.pick_paths(view,self.root,"folder",lambda _:False)
+        self.assertEqual(calls,["status","choose","chosen","dismiss"])
+
+    def test_no_fabricated_mount_path(self):
+        class Bad:
+            closed=threading.Event()
+            def call(_,op,timeout=None,**args):
+                if op=="status":return dict(enabled=True)
+                if op=="chosen":return dict(folder="/../escape")
+                return True
+        view=mount.Drive()
+        view.attach(Bad())
+        with self.assertRaises(OSError):
+            mount.pick_paths(view,self.root,"folder",lambda _:False)
+
+    def test_legacy_browse_entry_is_first_and_pathless(self):
+        events=[]
+        class Calls:
+            closed=threading.Event()
+            def call(_,op,**args):
+                events.append((op,args))
+                return self.host(dict(op=op,**args)) if op=="list" else True
+        view=mount.Drive()
+        view.attach(Calls())
+        self.assertEqual(view.listing("/")[0],mount.PICK[1:])
+        self.assertEqual(view.listing(mount.PICK),[])
+        self.assertEqual(events[-1],("pick",{}))
 
     def test_paths(self):
         for path in ("/", "../", self.rootname+"/../x", self.rootname+"/./x", self.rootname+"//x",

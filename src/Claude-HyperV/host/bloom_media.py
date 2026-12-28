@@ -69,10 +69,75 @@ def contents(transfer=False):
     return files
 
 
-def verify(transfer=False):
-    expected = contents(transfer)
+def picker_helpers():
+    """Use the same two local, key-free inputs as the signed in-session updater."""
+    import json
+    import zlib
+    host = ROOT.parent / "Claude-HostFiles"
+    files = {"helpers.py": host / "helpers.py", "guest-helpers.bin": host / "view/guest-helpers.bin"}
+    ledger = (host / "original/entry-check.txt").read_text("utf-8-sig").splitlines()
+    for path in files.values():
+        expected = hashlib.sha256(path.read_bytes()).hexdigest().upper() + "\t" + str(path.relative_to(ROOT.parent))
+        if path.resolve() != path or expected not in ledger:
+            raise ValueError("Unknown helper release")
+    package = json.loads(zlib.decompress(files["guest-helpers.bin"].read_bytes()))
+    if (package["release"] != (ROOT / "app/version.txt").read_text("utf-8-sig").strip()
+            or package["files"]["windows_files.py"] != (host / "dev/client.in").read_text("utf-8-sig")
+            or 'KEY=bytes.fromhex("PAIR_KEY")' not in package["files"]["windows_files.py"]):
+        raise ValueError("Invalid offline helper template")
+    return files
+
+
+def picker_contents():
+    """Keep both installed boot commands and the exact same network config."""
+    from runpy import run_path
+    files = contents(True)
+    config = yaml.safe_load(files["user-data"])
+    work = ROOT / "workstation"
+    setup = work / "portal_install.py"
+    backend = work / "picker_portal.py"
+    for name, digest in run_path(str(setup))["PACKAGES"].items():
+        p = work / "picker-packages" / name
+        if not p.exists():
+            p = M / "ws-packages/files" / name
+        if p.resolve() != p or hashlib.sha256(p.read_bytes()).hexdigest() != digest:
+            raise ValueError("Portal dependencies do not match Ubuntu cache")
+        files[name] = p
+    files.update({"portal_install.py": setup, "picker_portal.py": backend})
+    helpers = picker_helpers()
+    files.update(helpers)
+    checks = "\n".join(hashlib.sha256(p.read_bytes()).hexdigest()+"  "+p.name for p in (setup, backend, *helpers.values()))
+    command = """test -f /var/lib/cvm-session-v4 && test -f /var/lib/cvm-ws-registered || exit 1
+test "$(getent passwd claude | cut -d: -f6)" = /home/claude
+dir=$(mktemp -d /run/cvm-picker.XXXXXX)
+mount -o ro,nodev,nosuid,noexec /dev/disk/by-label/CIDATA "$dir" || { rmdir "$dir"; exit 1; }
+trap 'umount "$dir" && rmdir "$dir"' EXIT
+(cd "$dir" && sha256sum --check --status <<'CHECKS'
+%s
+CHECKS
+)
+# A foreign portal policy must not block the ordinary desktop or theme.
+if /usr/bin/python3 -I -B "$dir/portal_install.py"; then
+    stage=$(mktemp -d /run/cvm-picker-user.XXXXXX)
+    install -m 0644 "$dir/helpers.py" "$dir/guest-helpers.bin" "$stage/"
+    chmod 0755 "$stage"
+    runuser -u claude -- env HOME=/home/claude /usr/bin/python3 -I -B "$stage/helpers.py" --cold-picker || echo 'cvm-picker: helpers retained' >&2
+    rm -f "$stage/helpers.py" "$stage/guest-helpers.bin"
+    rmdir "$stage"
+else
+    echo 'cvm-picker: local chooser retained' >&2
+fi
+""" % checks
+    config["bootcmd"].insert(0, ["sh", "-ec", command])
+    files["user-data"] = "#cloud-config\n" + yaml.safe_dump(config, sort_keys=False)
+    files["meta-data"] = "instance-id: cvm-ws-picker-" + hashlib.sha256(checks.encode()).hexdigest()[:16] + "\nlocal-hostname: cvm-work\n"
+    return files
+
+
+def verify(transfer=False, picker=False):
+    expected = picker_contents() if picker else contents(transfer)
     iso = pycdlib.PyCdlib()
-    iso.open(str(TRANSFER_ISO if transfer else ISO))
+    iso.open(str(M / "ws-picker-v1.iso" if picker else TRANSFER_ISO if transfer else ISO))
     try:
         if iso.pvd.volume_identifier.rstrip() != b"CIDATA" or {name for _, _, names in iso.walk(rr_path="/") for name in names} != set(expected):
             raise ValueError("Unexpected theme volume")
@@ -86,6 +151,15 @@ def verify(transfer=False):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] in (["--build-picker"], ["--verify-picker"]):
+        verify(True)
+        target = M / "ws-picker-v1.iso"
+        if target.resolve() != target or target.with_suffix(".building").exists():
+            raise ValueError("Unexpected picker media path")
+        if sys.argv[1] == "--build-picker":
+            make_iso(target, "CIDATA", picker_contents())
+        verify(picker=True)
+        raise SystemExit(0)
     transfer = sys.argv[1:] in (["--build-transfer"], ["--verify-transfer"])
     if sys.argv[1:] in (["--build"], ["--build-transfer"]):
         make_iso(TRANSFER_ISO if transfer else ISO, "CIDATA", contents(transfer))

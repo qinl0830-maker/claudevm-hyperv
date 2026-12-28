@@ -3,13 +3,17 @@ import base64
 import contextlib
 import ctypes as c
 import errno
+import json
 import os
 from pathlib import Path
 import platform
 import re
 import secrets
+import select
+import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,7 +27,7 @@ else:
     sys.path.insert(0, str(BASE))
     import drive_link as link
 
-PICK = "/选择其他文件夹…"
+PICK = "/00 选择其他文件夹…"
 TTL = 1.8
 DIR = dict(d=True, n=0, t=0, v="folder")
 
@@ -96,7 +100,7 @@ class Drive:
     def listing(self, path):
         self.online()
         if path == PICK:
-            self.query("pick", path)
+            self.online().call("pick")
             self.clear()
             return []
         with self.lock:
@@ -115,7 +119,7 @@ class Drive:
             if time.monotonic() > limit or len(rows) > 20000:
                 fail(errno.ETIMEDOUT)
         if path == "/":
-            rows.append((PICK[1:], DIR))
+            rows.insert(0, (PICK[1:], DIR))
         now = time.monotonic()
         result = []
         with self.lock:
@@ -406,6 +410,103 @@ def owned_mount(folder):
     return False
 
 
+def receive_files(conn, files, kind, cancelled):
+    if not 1 <= len(files) <= (10 if kind == "files" else 1):
+        fail(errno.EINVAL)
+    # A private, short-lived snapshot. No project, no parent grant, no write-back.
+    root = Path(tempfile.mkdtemp(prefix="cvm-upload-", dir=os.environ.get("XDG_RUNTIME_DIR")))
+    paths, total = [], 0
+    try:
+        for i, (name, size) in enumerate(files):
+            if (not name or name.startswith(".") or "/" in name or "\\" in name or
+                    type(size) is not int or size < 1 or total + size > link.LIMIT):
+                fail(errno.EINVAL)
+            total += size
+            path = root / name
+            with path.open("xb") as out:
+                for offset in range(0, size, link.CHUNK):
+                    if cancelled(0):
+                        fail(errno.ECANCELED)
+                    data = base64.b64decode(conn.call("selected", index=i, offset=offset), validate=True)
+                    if len(data) != min(link.CHUNK, size-offset):
+                        fail(errno.EIO)
+                    out.write(data)
+            path.chmod(0o400)
+            paths.append(path)
+        cleanup = threading.Timer(900, shutil.rmtree, (root,), {"ignore_errors":True})
+        cleanup.daemon = True
+        cleanup.start()
+        return paths
+    except Exception:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+
+
+def pick_paths(drive, folder, kind, cancelled):
+    if kind not in ("folder", "file", "files"):
+        return []
+    conn = drive.online()
+    if not conn.call("status", timeout=3).get("enabled"):
+        return None
+    if not conn.call("choose", kind=kind, timeout=3):
+        return []
+    try:
+        until = time.monotonic()+185
+        while not cancelled(.12) and time.monotonic()<until:
+            result = conn.call("chosen", timeout=3)
+            if result is None:
+                continue
+            if not result:
+                return []
+            if kind == "folder":
+                key = result["folder"]
+                if (not key.startswith("/") or "\\" in key or key == PICK
+                        or any(n in ("", ".", "..") for n in key[1:].split("/"))):
+                    fail(errno.EINVAL)
+                drive.clear()
+                if drive.online() is not conn or not drive.attr(key, refresh=True)["d"]:
+                    return []
+                paths = [folder / key[1:]]
+            else:
+                paths = receive_files(conn, result["files"], kind, cancelled)
+            if drive.online() is conn and not cancelled(0) and conn.call("status")["enabled"]:
+                return paths
+            return []
+        return []
+    finally:
+        with contextlib.suppress(OSError):
+            conn.call("dismiss", timeout=3)
+
+
+def picker_loop(owner, alive):
+    # Only a same-uid session portal can request a verb. No TCP listener and
+    # no new cross-VM port. The paired drive connection remains the authority.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+        server.bind("\0cvm-filechooser-" + str(os.getuid()))
+        server.listen(1)
+        server.settimeout(.5)
+        while alive():
+            try:
+                peer, _ = server.accept()
+            except socket.timeout:
+                continue
+            with peer:
+                try:
+                    if struct.unpack("3i",peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))[1]!=os.getuid():
+                        continue
+                    peer.settimeout(1)
+                    kind = peer.recv(16).decode("ascii")
+                    if not owned_mount(owner.folder):
+                        peer.send(b"null")
+                        continue
+                    paths = pick_paths(owner.drive, owner.folder, kind, lambda s: select.select([peer],[],[],s)[0])
+                    uris = None if paths is None else [path.as_uri() for path in paths]
+                    peer.send(json.dumps(uris).encode("ascii"))
+                except (OSError, ValueError, KeyError, TypeError):
+                    # EOF lets the portal select its local backend.
+                    continue
+
+
 class Supervisor:
     def __init__(self, folder):
         self.folder = folder
@@ -443,8 +544,23 @@ class Supervisor:
         self.drive.close()
 
 
+def picker_revision():
+    try:
+        marker = Path("/var/lib/cvm-picker-v1").read_text("ascii")
+        if re.fullmatch("[a-f0-9]{64}", marker) and all(Path(p).is_file() for p in (
+                "/usr/share/xdg-desktop-portal/portals/cvm.portal",
+                "/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.cvm.service",
+                "/etc/xdg/xdg-desktop-portal/portals.conf", "/opt/cvm/picker_portal.py")):
+            return marker
+    except (OSError, UnicodeError):
+        pass
+    return ""
+
+
 def supervise(server, key, folder, alive):
     owner = Supervisor(folder)
+    if server.family == socket.AF_VSOCK:
+        threading.Thread(target=picker_loop,args=(owner,alive),daemon=True).start()
     server.settimeout(.65)
     lost = None
     try:
@@ -462,8 +578,10 @@ def supervise(server, key, folder, alive):
                     continue
                 conn = link.Calls(sock, key)
                 enabled = None
+                revision = picker_revision()
                 while alive() and not conn.closed.is_set():
-                    state = conn.call("status", timeout=3)
+                    state = conn.call("status", timeout=3, **({"picker": revision} if revision else {}))
+                    revision = ""
                     if state.get("enabled") is True:
                         if enabled is not True or not owner.thread.is_alive():
                             owner.admit(conn)

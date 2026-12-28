@@ -168,6 +168,8 @@ Claude-HyperV/workstation/first_look.py
 Claude-HyperV/workstation/first_packages.py
 Claude-HyperV/workstation/install-apps.sh
 Claude-HyperV/workstation/network-config.yaml
+Claude-HyperV/workstation/picker_portal.py
+Claude-HyperV/workstation/portal_install.py
 Claude-HyperV/workstation/repair-session.sh
 Claude-HyperV/workstation/session-guard.sh
 Claude-HyperV/workstation/session_io.py

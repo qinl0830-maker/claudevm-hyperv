@@ -73,16 +73,20 @@ namespace ClaudeVM {
    var claude=(Button)window.FindName("OpenClaude");var whole=(Button)window.FindName("Open");var byHand=(FrameworkElement)window.FindName("DropBox");
    var list=(StackPanel)window.FindName("FolderList");var said=(TextBlock)window.FindName("FolderSaid");
    Func<string> listed=()=>String.Join("|",All<System.Windows.Documents.Run>(list).Select(r=>r.Text.Trim()));
-   Action<object[]> show=rows=>call("ShowFolders",new object[]{new Dictionary<string,object>{{"projects",rows}}});
+   var add=(Button)window.FindName("AddFolder");
+   Func<string,string> text=n=>((TextBlock)window.FindName(n)).Text;
+   Action<bool,object[]> show=(strict,rows)=>call("ShowFolders",new object[]{new Dictionary<string,object>{{"projects",rows},{"strict",strict}}});
    // The line in use, as the list of lines shows it.
    var lines=(ComboBox)window.FindName("Profiles");lines.Items.Add(new ComboBoxItem{Content="日常线路   ·   203.0.113.8",Tag="daily"});field("active").SetValue(home,"daily");lines.SelectedIndex=0;
-   show(new object[0]);
-   Check("without a folder the window says how to add one",listed().Contains("把文件夹拖到这里")&&list.Children.Count==1,listed());
-   show(Enumerable.Range(1,9).Select(n=>(object)Folder("项目 "+n,@"D:\资料\"+n)).ToArray());
+   show(false,new object[0]);
+   Check("ordinary files need no setup",text("FileMode")=="标准模式"&&text("FileAccess").Contains("直接查找和读取")&&text("FileAccess").Contains("首次修改")&&list.Visibility==Visibility.Collapsed&&add.Visibility==Visibility.Collapsed);
+   show(true,new object[0]);
+   Check("empty strict mode offers explicit grants",text("FileMode")=="严格隔离模式"&&text("FileAccess").Contains("只能访问已授权")&&add.Visibility==Visibility.Visible&&list.Children.Count==0);
+   show(true,Enumerable.Range(1,9).Select(n=>(object)Folder("项目 "+n,@"D:\资料\"+n)).ToArray());
    Check("many folders stay short",list.Children.Count==5&&listed().Contains("还有 5 个"),listed());
-   show(new object[]{Folder("客户合同",@"D:\资料\客户合同"),Folder("季度报告",@"D:\工作\2026\季度报告"),Folder("网站改版",@"F:\网站改版",true)});
+   var examples=new object[]{Folder("客户合同",@"D:\资料\客户合同"),Folder("季度报告",@"D:\工作\2026\季度报告"),Folder("网站改版",@"F:\网站改版",true)};
+   show(true,examples);
    Check("a folder on a missing drive says so",listed().Contains("季度报告|D:\\工作\\2026\\季度报告")&&listed().Contains("网站改版|现在找不到"),listed());
-   Func<string,string> text=n=>((TextBlock)window.FindName(n)).Text;
    Action<string,string,string> put=(ws,gw,lease)=>{
     field("connected").SetValue(home,true);field("workstationState").SetValue(home,ws);field("gatewayState").SetValue(home,gw);field("leaseSeen").SetValue(home,lease);
     ((TextBlock)window.FindName("IP")).Text="203.0.113.8";
@@ -92,10 +96,17 @@ namespace ClaudeVM {
    put("Off","Off","");call("Notice",new object[]{"已就绪。",false});
    Check("settings stay folded",!((Expander)window.FindName("Settings")).IsExpanded&&text("Headline")=="已关机，可以打开");
    Check("Claude can be opened",claude.IsEnabled&&claude.Visibility==Visibility.Visible&&whole.IsEnabled&&(string)whole.Content=="打开虚拟机桌面");
+   Shot(window,800,760,"home-strict");
+   Check("strict mode shows both grants and allowed folders",list.IsVisible&&add.IsVisible);
+   show(false,examples);
    Shot(window,800,760,"home-off");
    Check("desktop is under advanced only",!whole.IsVisible&&whole.Parent==window.FindName("DesktopSlot")&&window.FindName("Refresh")==null&&text("GateBadge")=="已关机");
    Check("Claude is the first and the biggest button",claude.IsVisible&&All<Button>(holder).Where(x=>x!=claude&&x.IsVisible).All(x=>x.ActualHeight<claude.ActualHeight&&x.FontSize<claude.FontSize)&&((Panel)claude.Parent).Children[0]==claude);
-   Check("the folders are there at once, carrying files by hand is not",list.IsVisible&&!byHand.IsVisible&&!((FrameworkElement)window.FindName("CopyDesk")).IsVisible);
+   Check("standard mode hides the list and adding folders even with existing grants",!list.IsVisible&&!add.IsVisible&&list.Children.Count==0&&!byHand.IsVisible&&!((FrameworkElement)window.FindName("CopyDesk")).IsVisible);
+   Check("undo and permissions remain available",((Button)window.FindName("ReviewFiles")).IsVisible&&((Button)window.FindName("ProjectTools")).IsVisible);
+   call("ShowFolders",new object[]{new Dictionary<string,object>{{"error","failed"}}});
+   Check("unreadable mode does not promise broad access",text("FileMode")==""&&text("FileAccess").Contains("未能读取")&&list.Visibility==Visibility.Collapsed&&add.Visibility==Visibility.Collapsed);
+   show(false,new object[0]);
    put("Running","Running","active");call("Notice",new object[]{"状态已刷新，刚才检查时联网正常。",false});
    Check("the same while it is running",claude.IsEnabled&&claude.Visibility==Visibility.Visible&&text("Headline")=="已开机，可以使用");
    Check("active lease is protected",text("GateBadge")=="已保护");
@@ -164,7 +175,13 @@ namespace ClaudeVM {
    if(given==null)Console.WriteLine("skip  a folder inside the profile cannot be handed over");
    else{
     string name=Path.GetFileName(given);
-    Check("a dropped folder is handed over",share(new[]{given})&&said.Text.Contains("已把「"+name+"」交给 Claude")&&listed().Contains(name+"|"+given),said.Text+" / "+listed());
+    Check("a dropped folder is handed over",share(new[]{given})&&said.Text.Contains("已把「"+name+"」交给 Claude"),said.Text);
+    Check("the overview obeys the real mode after sharing",text("FileMode")=="标准模式"?list.Children.Count==0:text("FileMode")=="严格隔离模式"&&listed().Contains(name+"|"+given));
+    var savedMode=Environment.GetEnvironmentVariable("CVM_STRICT");
+    try{
+     Environment.SetEnvironmentVariable("CVM_STRICT","1");
+     Check("a real grant remains visible in strict mode",run("ReadFolders",new object[0])&&text("FileMode")=="严格隔离模式"&&listed().Contains(name+"|"+given),listed());
+    }finally{Environment.SetEnvironmentVariable("CVM_STRICT",savedMode);}
     Check("twice is not needed",share(new[]{given})&&said.Text.Contains("已经添加过了"),said.Text);
    }
    holder.Close();window.Close();
@@ -246,6 +263,7 @@ namespace ClaudeVM {
    for(int i=0;i<heads.Length;i++){
     pages.SelectedIndex=i;guide.UpdateLayout();Settle();guide.UpdateLayout();
     var words=All<TextBlock>((DependencyObject)heads[i].Content).ToArray();
+    if((string)heads[i].Header=="文件夹和改动")Check("guide distinguishes paths from mounted grants",words.Any(t=>t.Text.Contains("文件路径"))&&words.Any(t=>t.Text.Contains("我的电脑")&&t.Text.Contains("严格隔离模式")));
     Check("guide page "+(i+1)+" is complete",words.Length>=6&&words.All(x=>x.Text.Length>0&&x.ActualHeight>0),words.Length);
     if(i==0||i==2||i==4){var body=(FrameworkElement)guide.Content;Save(guide.Background,guide,new Size(body.ActualWidth+36,body.ActualHeight+36),"guide-"+(i+1));}
    }

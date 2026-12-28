@@ -129,6 +129,16 @@ class Window(Place):
         text = seen.read_text("utf8"); self.assertNotIn("FAILED", text)
         return {part.split("\n", 1)[0]: part for part in text.split("== ")[1:]}
 
+    def test_empty_grants_describe_actual_access(self):
+        (self.projects/"网站").rmdir()
+        with patch.dict(os.environ,CVM_STRICT="0"),patch.dict(files._mode,clear=True):
+            standard=self.drive("#Folders")["#Folders"]
+            self.assertIn("直接查找和读取",standard)
+            self.assertIn("提前授权",standard)
+        strict=self.drive("#Folders")["#Folders"]
+        self.assertIn("只能访问已授权",strict)
+        self.assertNotIn("直接查找和读取",strict)
+
     def test_windows_video_tool_setting(self):
         with patch.dict(os.environ,CVM_STRICT="0"),patch.dict(files._mode,clear=True):
             for name in ("ffmpeg.exe","ffprobe.exe"):

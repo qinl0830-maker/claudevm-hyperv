@@ -333,6 +333,22 @@ class Position(unittest.TestCase):
         self.rects[0] = (40, 30, 0, 0)
         self.assertEqual(self.read(), (345, 295, 1, 20))
 
+    def test_first_word_starts_before_painted_placeholder(self):
+        self.empty()
+        self.offset = self.count = 1
+        self.link_index = 0
+        self.box = (516, 740, 660, 22)
+        self.rects[0] = (519, 742, 145, 19)
+        self.rects[1] = (664, 742, 1, 19)
+        self.assertEqual(self.read(), (519, 742, 1, 19))
+
+    def test_empty_field_rejects_stale_column_after_reflow(self):
+        self.empty()
+        self.box = (516, 740, 660, 22)
+        for x in (312, 1230):
+            self.rects[0] = (x, 742, 1, 19)
+            self.assertEqual(self.read(), (516, 740, 1, 20))
+
     def test_placeholder_with_width_cannot_move_the_first_word(self):
         self.empty()
         self.offset = self.count = 1

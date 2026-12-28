@@ -169,7 +169,7 @@ def _said(row, following):
         return set(range(1, len(row)))
     low = ["" if quoted else word.casefold() for word, quoted in row]
     for at in range(2, len(row)):
-        if low[at-1] in SAID or at > 2 and low[at-2] in ("-replace", "-creplace", "-ireplace", "-pattern") and not low[at].startswith("-"):
+        if low[at-1] in SAID or at > 2 and low[at-2] in ("-replace", "-creplace", "-ireplace") and not low[at].startswith("-"):
             found.add(at)
     if name in SEARCHES and "-pattern" not in low:
         given = [at for at in range(1, len(row)) if name == "findstr" and row[at][0].casefold().startswith("/c:")]
@@ -408,6 +408,42 @@ WRITES = {"set-content", "add-content", "out-file", "tee-object", "mkdir", "md",
 COPIES = {"copy", "copy-item", "cp", "cpi", "xcopy", "robocopy"}
 
 
+def _content_target(row):
+    """Bind a single literal target and value for a simple PowerShell content write.
+
+    The command still goes through check() in full. Fall back to inspecting
+    every operand for arrays, pipeline input or ambiguous parameter binding.
+    """
+    if not isinstance(row, Row) or row.fed or row[0][0].casefold() not in ("set-content", "add-content"):
+        return None
+    named, args = {}, []
+    i = 1
+    while i < len(row):
+        token, quoted = row[i]
+        if quoted or not token.startswith("-"):
+            args.append(i)
+        else:
+            flag = token.casefold()
+            if flag in ("-force", "-nonewline"):
+                i += 1
+                continue
+            if flag == "-literalpath":
+                flag = "-path"
+            i += 1
+            if flag not in ("-path", "-value", "-encoding") or flag in named or i >= len(row):
+                return None
+            if not row[i][1] and row[i][0].startswith("-"):
+                return None
+            named[flag] = i
+        i += 1
+    for key in ("-path", "-value"):
+        if key not in named:
+            if not args:
+                return None
+            named[key] = args.pop(0)
+    return None if args else named["-path"]
+
+
 def abroad(command, shell, folder, shared, guarded, depth=0):
     """[(place, whether it is removed or moved)] for places outside the shared folders that a command clearly changes.
 
@@ -423,9 +459,12 @@ def abroad(command, shell, folder, shared, guarded, depth=0):
             if at is not None:
                 found += abroad(" ".join(rest[at+1:]), "cmd" if name == "cmd" else "powershell", folder, shared, guarded, depth+1)
         text, went, aim = _said(row, following), [], None
+        content_at = _content_target(row) if shell == "powershell" and not re.search(r"[,=$@\x60]", command) else None
         for at, (word, _) in enumerate(row[1:], 1):
+            if content_at is not None and at != content_at:
+                continue
             option = re.match(r"[-/][\w-]+[:=](.+)", word)
-            if at in text or word.startswith(("-", "/")) and not option:
+            if content_at is None and (at in text or word.startswith(("-", "/")) and not option):
                 continue
             places = [p for start in starts if (p := _place(re.sub(r"[*?]", "_", option[1] if option else word), start, own))]
             if not places and name in WRITES | REMOVES and not _expand(word, own).startswith("$") and not re.search(r'[<>|"\n]', word):
@@ -439,7 +478,7 @@ def abroad(command, shell, folder, shared, guarded, depth=0):
         gone = name in REMOVES or name == "robocopy" and bool({"/mir", "/purge", "/move", "/mov"} & set(low))
         if name in COPIES and not gone:
             # A directory can hold an older file with the same size and mtime.
-            sources = went[0] if len(went)>1 else ()
+            sources = next((places for places in went if places is not aim), ()) if len(went)>1 else ()
             went = [aim] if aim else went[1:2] if name == "robocopy" else went[-1:] if len(went) > 1 else []
             if name not in ("xcopy","robocopy") and len(sources)==1 and sources[0].is_file():
                 went = [[p/sources[0].name if p.is_dir() else p for p in items] for items in went]

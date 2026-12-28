@@ -633,6 +633,24 @@ namespace ClaudeVM {
   }
   [STAThread]static int Main(string[] args){
    try{
+    if(args.Length==2 && args[0]=="--pick"){
+     string kind=args[1];
+     if(kind!="folder"&&kind!="file"&&kind!="files")return 2;
+     var user=new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent());
+     if(user.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator))return 2;
+     Application.EnableVisualStyles();
+     var result=FolderPicker.Select(kind,FolderPicker.ParentWindow(),true);
+     if(kind!="folder"&&result.Length!=0){
+      long size;string error=Attachments.Problem(result,out size);
+      if(!String.IsNullOrEmpty(error)){
+       MessageBox.Show(error,"无法添加附件",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+       result=new string[0];
+      }
+     }
+     var json=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(result);
+     using(var output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false)))output.Write(json);
+     return 0;
+    }
     foreach(var key in new[]{"TMP","TEMP"})Environment.SetEnvironmentVariable(key,Files.Root+@"\tmp");
     if(args.Length==4&&args[0]=="--worker"){Bridge.Broker(args);return 0;}
     bool straight=args.Length==1&&args[0]=="--setup",open=args.Length==0||straight;

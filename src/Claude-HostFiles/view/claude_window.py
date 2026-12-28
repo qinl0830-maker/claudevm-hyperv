@@ -16,6 +16,9 @@ def launch_desktop():
     # desktop's screen reader or a debugging port. Respect an explicit opt-out.
     env=os.environ.copy()
     args=[APP]
+    if Path('/usr/share/xdg-desktop-portal/portals/cvm.portal').is_file():
+        env['GTK_USE_PORTAL']='1'
+        args.append('--xdg-portal-required-version=3')
     if (env.get('NO_AT_BRIDGE')!='1' and env.get('GTK_A11Y')!='none'
             and env.get('ACCESSIBILITY_ENABLED','').lower() not in ('0','false')):
         env['ACCESSIBILITY_ENABLED']='1'
@@ -251,14 +254,19 @@ class Screen:
             return b'Y'
         if cmd!=b'O':return b'F'
         if not rows:
-            # A newly started desktop (or a restoring desktop process) still needs its grace period.
-            # Do not charge that delay again on an idle, already running desktop.
-            if time.monotonic()-self.created<3 or desktop_roots():
-                for _ in range(12):
-                    time.sleep(.25);rows=self.clients()
-                    if rows:break
-            else:
+            # X starts before the signed open arrives. Count the time already
+            # spent waiting for this session. A real client still restoring
+            # gets its own full grace period, including one started mid-wait.
+            restoring=bool(desktop_roots())
+            until=(time.monotonic() if restoring else self.created)+3
+            while not rows:
+                remaining=until-time.monotonic()
+                if remaining>0:time.sleep(min(.25,remaining))
                 rows=self.clients()
+                if rows or time.monotonic()<until:continue
+                if restoring or not desktop_roots():break
+                restoring=True
+                until=time.monotonic()+3
         if not rows:
             launch_desktop()
             for _ in range(45):

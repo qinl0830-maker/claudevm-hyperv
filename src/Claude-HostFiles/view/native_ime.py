@@ -186,6 +186,11 @@ class DesktopCaret:
             # A placeholder can expose its own rectangle or a caret after it.
             # Never add its painted width to the position of the first letter.
             placeholder=here==1 and role==79 and h>0 and empty_entry()
+            if placeholder and not previous:
+                # Offset 1 can point past Chromium's painted placeholder.
+                # Only use geometry, never fetch the string or its link.
+                x,y,w,h=at('Text','GetCharacterExtents',V('(iu)',(0,0)))
+                if not all(type(n) is int for n in (x,y,w,h)):return
             if previous and not placeholder:x+=w
             # Chromium may keep a nonzero glyph rectangle from an old layout
             # after the empty composer moves to the bottom of the conversation.
@@ -195,7 +200,7 @@ class DesktopCaret:
                 left,top,width,height=at('Component','GetExtents',V('(u)',(0,)))[0]
                 if not all(type(n) is int for n in (left,top,width,height)):return
                 if not (2<=width<=65535 and 2<=height<=65535):return
-                outside=y+h<=top or y>=top+height
+                outside=y+h<=top or y>=top+height or x>=left+width or x+max(w,1)<=left
                 if missing or (outside and (placeholder or empty_entry())):
                     x,y,w,h=left,top,1,min(20,height)
                     if self.inset and self.inset[:4]==(owner,target,width,height):

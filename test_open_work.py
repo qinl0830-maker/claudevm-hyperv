@@ -42,6 +42,14 @@ class OpenWork(Work):
         self.assertTrue(any(x["path"].endswith(self.doc.name) for x in matches))
         self.assertFalse(self.asked)
 
+    def test_remove_grant_leaves_ordinary_read_only(self):
+        name = places.add(str(self.outside))
+        places.remove(name)
+        self.assertEqual(self.read(self.doc), "一")
+        self.assertFalse(self.asked)
+        self.write(self.doc)
+        self.assertEqual(len(self.asked), 1)
+
     def test_card_once(self):
         self.write(self.doc)
         self.write(self.outside/"第二份.txt")

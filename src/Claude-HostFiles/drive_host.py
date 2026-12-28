@@ -2,8 +2,10 @@
 import base64
 import collections
 import contextlib
+import ctypes
 import errno
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
@@ -20,55 +22,91 @@ import places
 import review_batches
 from dev import drive_link as link
 
-PICK = "选择其他文件夹…"
+PICK = "00 选择其他文件夹…"
 PAGE = 240
 _picker = threading.Lock()
 _last_pick = 0.
-
-
-def _picker_dialog():
-    # A constant program. Neither the client nor a folder name supplies any script text.
-    exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    script = r"""
-$ErrorActionPreference='Stop'
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-Add-Type -AssemblyName System.Windows.Forms
-$d=[System.Windows.Forms.FolderBrowserDialog]::new()
-try {
-    $d.Description='选择一个文件夹交给 Claude。确认后，它会出现在「我的电脑」里。'
-    $d.ShowNewFolderButton=$false
-    if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.SelectedPath)}
-} finally {$d.Dispose()}
-"""
-    proc = subprocess.run([str(exe), "-NoProfile", "-STA", "-NonInteractive", "-Command", script],
-                          stdin=subprocess.DEVNULL, capture_output=True, timeout=180,
-                          creationflags=subprocess.CREATE_NO_WINDOW)
-    if not proc.returncode and proc.stdout:
-        return Path(proc.stdout.decode("utf8"))
 
 
 def strict():
     return f.strict() or grants.strict()
 
 
-def _select():
-    global _last_pick
+def _dismiss(proc):
+    # Give a modal dialog a chance to re-enable its owner on disconnect.
+    user = ctypes.windll.user32
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_ssize_t)
+    def visit(hwnd, _):
+        pid = ctypes.c_ulong()
+        window = ctypes.c_void_p(hwnd)
+        user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+        if pid.value == proc.pid and user.IsWindowVisible(window):
+            user.PostMessageW(window, 0x10, 0, 0)  # WM_CLOSE
+        return 1
+    user.EnumWindows(visit, 0)
     try:
-        if strict():
-            return
-        path = _picker_dialog()
-        if path and not strict():
-            places.select_folder(path)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    finally:
-        _last_pick = time.monotonic()
-        _picker.release()
+        proc.communicate(timeout=1)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
 
 
-def choose():
-    if time.monotonic() - _last_pick > 3 and _picker.acquire(False):
-        threading.Thread(target=_select, daemon=True).start()
+def _picker_dialog(kind, stop):
+    # The ordinary user's signed-in desktop, never the elevated relay. Only the
+    # fixed verb crosses the process boundary. No shell, clipboard or temp file.
+    if kind not in ("folder", "file", "files") or strict() or stop.is_set():
+        return []
+    exe = f.BASE / "view/ClaudeView.exe"
+    with subprocess.Popen([str(exe), "--pick", kind], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+        end = time.monotonic() + 180
+        while True:
+            try:
+                data, _ = proc.communicate(timeout=.2)
+                break
+            except subprocess.TimeoutExpired:
+                if stop.is_set() or strict() or time.monotonic() > end:
+                    _dismiss(proc)
+                    return []
+        if proc.returncode or len(data) > 65536:
+            raise OSError(errno.EIO, "picker")
+        paths = json.loads(data)
+        if (type(paths) is not list or len(paths) > (10 if kind == "files" else 1)
+                or not all(type(p) is str for p in paths)):
+            deny()
+        return [Path(p) for p in paths]
+
+
+def _grant(path):
+    path = f.access.ordinary(path)
+    _safe(path, True)
+    info(path, True)
+    if path == Path(path.anchor) or strict():
+        deny()
+    relative = places.select_folder(path, confirmed=True)
+    key = "/" + relative.as_posix()
+    if locate(key)[0] != path:
+        deny()
+    return key
+
+
+def _attachments(paths):
+    if not 1 <= len(paths) <= 10:
+        deny()
+    snapshots, total, names = [], 0, set()
+    for raw in paths:
+        p = f.access.ordinary(raw)
+        _safe(p, False)
+        attrs = info(p, False)
+        total += attrs["n"] + 6 + len(p.name.encode("utf8"))
+        if not attrs["n"] or total > link.LIMIT or p.name.casefold() in names or p.name.startswith("."):
+            deny()
+        names.add(p.name.casefold())
+        content = _read(p, attrs["v"])
+        if strict() or f.access.ordinary(p) != p or info(p, False) != attrs:
+            deny()
+        snapshots.append((p.name, content))
+    return snapshots
 
 
 def deny():
@@ -175,6 +213,22 @@ def _old(p, expected):
     return None
 
 
+def record_picker(revision):
+    # An authenticated helper may suppress redundant installation only.
+    # The guest never selects a destination or supplies any file contents.
+    if not isinstance(revision, str) or len(revision) != 64:
+        return
+    try:
+        import uuid
+        state = f.VM / "state"
+        machine = uuid.UUID((state / "WS.id").read_text("utf-8-sig").strip())
+        wanted = hashlib.sha256((f.VM / "workstation/picker_portal.py").read_bytes()).hexdigest()
+        if revision == wanted and state.resolve() == state:
+            (state / ("picker-v1-%s-%s.ready" % (machine, wanted))).touch(exist_ok=False)
+    except (OSError, ValueError):
+        pass
+
+
 class Windows:
     def __init__(self):
         self.uploads = {}
@@ -182,9 +236,70 @@ class Windows:
         self.turn = threading.Lock()
         self.listings = {}
         self.alive = True
+        self.picking = None
+        self.result = None
+        self.snapshots = []
+
+    def cancel(self, expected=None):
+        with self.turn:
+            if self.picking and (expected is None or self.picking is expected):
+                self.picking.set()
+                self.picking = self.result = None
+                self.snapshots = []
+
+    def start(self, kind, browse=False):
+        if kind not in ("folder", "file", "files"):
+            deny()
+        with self.turn:
+            if (not self.alive or self.picking or browse and time.monotonic()-_last_pick < 3
+                    or not _picker.acquire(False)):
+                return False
+            stop = self.picking = threading.Event()
+        threading.Thread(target=self.select, args=(kind, stop, browse), daemon=True).start()
+        return True
+
+    def select(self, kind, stop, browse):
+        global _last_pick
+        result, snapshots = {}, []
+        try:
+            paths = _picker_dialog(kind, stop)
+            if kind != "files" and len(paths) > 1:
+                deny()
+            if paths and not stop.is_set() and self.alive and not strict():
+                if kind == "folder":
+                    result = dict(folder=_grant(paths[0]))
+                else:
+                    snapshots = _attachments(paths)
+                    result = dict(files=[(n, len(b)) for n, b in snapshots])
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            _last_pick = time.monotonic()
+            _picker.release()
+            if browse:
+                self.cancel(stop)
+            else:
+                with self.turn:
+                    if self.picking is stop:
+                        self.result, self.snapshots = result, snapshots
+                # Discard bytes even if the requester disappears before ACK.
+                if not stop.wait(60):
+                    self.cancel(stop)
+
+    def selected(self, row):
+        if set(row) != {"op", "index", "offset"}:
+            deny()
+        i, start = row["index"], row["offset"]
+        with self.turn:
+            if (type(i) is not int or type(start) is not int or
+                    not 0 <= i < len(self.snapshots) or not 0 <= start < len(self.snapshots[i][1])):
+                deny()
+            data = self.snapshots[i][1][start:start+link.CHUNK]
+        return base64.b64encode(data).decode("ascii")
 
     def close(self):
         self.alive = False
+        self.cancel()
         with self.turn:
             self.uploads.clear()
             self.cache.clear()
@@ -334,13 +449,29 @@ class Windows:
 
     def __call__(self, row):
         op = row["op"]
+        enabled = self.alive and not strict()
+        if not enabled:
+            self.cancel()
         if op == "status":
-            return dict(enabled=self.alive and not strict())
-        if not self.alive or strict():
+            if set(row) == {"op", "picker"}:
+                record_picker(row["picker"])
+            return dict(enabled=enabled)
+        if not enabled:
             deny()
-        if op == "pick":
-            choose()
+        if op == "pick" and (set(row) == {"op"} or row == dict(op="pick", path="/选择其他文件夹…")):
+            return self.start("folder", browse=True)
+        if op == "choose" and set(row) == {"op", "kind"}:
+            return self.start(row["kind"])
+        if op == "chosen" and set(row) == {"op"}:
+            with self.turn:
+                return self.result if self.picking else {}
+        if op == "selected":
+            return self.selected(row)
+        if op == "dismiss" and set(row) == {"op"}:
+            self.cancel()
             return True
+        if op in ("pick", "choose", "chosen", "dismiss"):
+            deny()
         path = row["path"]
         parts(path)
         offset = row.get("offset", 0)

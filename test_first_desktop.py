@@ -71,7 +71,7 @@ class Discs(unittest.TestCase):
         self.assertIn(" first-desktop.sh /opt/cvm/\n", start)
         # What the start copies from the disc is on the disc.
         names = {name for row in start.splitlines() if row.startswith("install -m ") and row.endswith(" /opt/cvm/") for name in row.split()[3:-1]}
-        self.assertLessEqual({"work.py", "first_look.py", "install-apps.sh"}, names)
+        self.assertLessEqual({"work.py", "first_look.py", "install-apps.sh", "picker_portal.py"}, names)
         for name in names - {"control.py", "desktop_update.py"}:
             self.assertIn('"%s"' % name, text, name)
 

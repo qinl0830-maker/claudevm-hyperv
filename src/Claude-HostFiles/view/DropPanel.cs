@@ -33,7 +33,7 @@ namespace ClaudeVM {
     string name="";
     try{
      name=Path.GetFileName(path);
-     if(Directory.Exists(path))return Quote(name)+"是文件夹。请把它单独拖到 Claude 窗口上，授权后 Claude 能直接处理里面的文件。";
+     if(Directory.Exists(path))return Quote(name)+"是文件夹。标准模式下可直接告诉 Claude 文件路径。如需授权，请把文件夹单独拖到 Claude 窗口上。";
      if(!File.Exists(path))return "找不到"+Quote(name)+"，它可能已被移动。";
      if(name.Split('.').Skip(1).Any(Blocked.Contains))return Quote(name)+"是程序、脚本或密钥类文件，不能作为附件。";
      if(Telling.IsMatch(name)&&!Code.Contains(Path.GetExtension(name).TrimStart('.')))return "从名字看，"+Quote(name)+"里可能记着账号或密码。确实要交给 Claude 的话，请改个文件名再添加。";

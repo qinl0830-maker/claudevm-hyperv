@@ -1,6 +1,6 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
- Title="ClaudeVM  ·  项目与改动" Width="1000" Height="754" MinWidth="720" MinHeight="560"
+ Title="ClaudeVM  ·  审阅改动" Width="900" SizeToContent="Height" MinWidth="720" MinHeight="300"
  FontFamily="Microsoft YaHei UI" FontSize="14" Background="#F7F6F2" Foreground="#272622"
  WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
@@ -33,12 +33,9 @@
   </Grid.RowDefinitions>
   <Grid Margin="28,22,28,12">
    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-   <StackPanel>
-    <TextBlock Text="ClaudeVM" Foreground="#AB492E" FontSize="17" FontFamily="Georgia" FontWeight="Bold"/>
-    <TextBlock Text="项目与改动" FontSize="27" FontWeight="Bold" Margin="0,3,0,0"/>
-   </StackPanel>
+   <TextBlock Text="审阅改动" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-    <ComboBox x:Name="History" Width="308" FontSize="13" Height="36" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+    <ComboBox x:Name="History" Width="260" FontSize="13" Height="36" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
     <Button x:Name="Refresh" Content="刷新" Padding="14,6"/>
     <Button x:Name="Sample" Content="新建样本" Margin="8,0,0,0" Visibility="Collapsed"/>
    </StackPanel>
@@ -60,6 +57,7 @@
      <Button x:Name="Discard" Content="放弃本批" Margin="0,0,8,0"/>
      <Button x:Name="Submit" MinWidth="136" FontWeight="SemiBold" Background="#AA492D" BorderBrush="#AA492D" Foreground="White"/>
     </StackPanel>
+    <Button x:Name="SelectAll" Content="全选" DockPanel.Dock="Left" Margin="0,0,12,0" Padding="12,5" Visibility="Collapsed"/>
     <TextBlock x:Name="Count" TextWrapping="Wrap" FontSize="13" Foreground="#625F59" VerticalAlignment="Center" Margin="0,0,8,0"/>
    </DockPanel>
   </Border>

@@ -242,7 +242,9 @@ def main():
     # This is a local scheduling hint. Never put it on the wire, never shorten
     # the deadline for an actual operation or repeat the ping on this line.
     if op=="ping" and args==["ready"] and os.environ.get("CVM_VIEW_OPEN_PID")==str(os.getppid()):
-        timeout=2.5
+        # Only the short readiness slots of WaitGuest. Cold boot keeps its
+        # first long slot and every fourth slot still waits the full 10 s.
+        timeout=1.0
     print(json.dumps(rpc(role,q,timeout)))
 
 if __name__=="__main__":

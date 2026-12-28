@@ -336,6 +336,19 @@ def report(home, **row):
     replace(base(home) / "update-result.json", json.dumps(row, ensure_ascii=False).encode())
 
 
+def cold_picker(home, package):
+    """Offline upgrade before the desktop session. Pairing never leaves this user."""
+    if not pair_key(home) or "claude_window.py" not in in_use(home):
+        return False
+    files = {name: text.encode() for name, text in package["files"].items()}
+    if KEY.findall(files[CLIENT]) != [b"PAIR_KEY"]:
+        raise ValueError("Offline helpers must not contain a key")
+    if not {"drive_mount.py", "drive_link.py", "claude_window.py"} <= set(files):
+        raise ValueError("Incomplete picker helpers")
+    apply(home, files, in_use(home), release=package["release"], run=False)
+    return True
+
+
 def main(folder):
     """Started by the window helper after it checked the signature of the whole package."""
     os.umask(0o077)
@@ -357,6 +370,18 @@ def main(folder):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--cold-picker"]:
+        import pwd
+        if (os.getuid() == 0 or os.geteuid() != os.getuid() or pwd.getpwuid(os.getuid()).pw_name != "claude"
+                or Path.home() != Path("/home/claude") or Path.home().resolve() != Path.home()):
+            raise SystemExit(2)
+        os.umask(0o077)
+        data = Path(__file__).with_name("guest-helpers.bin").read_bytes()
+        try:
+            cold_picker(Path.home(), json.loads(zlib.decompress(data)))
+        except (OSError, ValueError, KeyError):
+            raise SystemExit(1)
+        raise SystemExit(0)
     if os.getuid() == 0 or len(sys.argv) != 3 or sys.argv[1] != "--apply":
         raise SystemExit(2)
     main(Path(sys.argv[2]))

@@ -297,13 +297,18 @@ def _question(card, spot, path):
         card["done"].set()
 
 
-def select_folder(folder):
+def select_folder(folder, *, confirmed=False):
     """Only called for a folder chosen in the Windows picker. Never widen it to a parent."""
     path = f.access.ordinary(folder)
     if f.access.strict() or not path.is_dir():
         raise ValueError("只能选择标准模式下的本机文件夹。")
     if not inside(path):
         _allowed(path)
+        if confirmed:
+            # Only the Windows picker with the explicit read/write button can
+            # provide this consent. Do not infer a project root or grant tools.
+            add(path, approved=(path, _identity(path)))
+            return rel(path)
     return need(path, path, exact=True)
 
 
@@ -471,7 +476,7 @@ def shown():
 
 
 def main():
-    """Started by the owner's windows: --list, or --add and --remove with the folder or name on standard input."""
+    """The owner's windows request an overview, the full list, or a change with the folder/name on stdin."""
     import ctypes
     try:
         if ctypes.windll.shell32.IsUserAnAdmin():
@@ -482,6 +487,10 @@ def main():
         elif sys.argv[1:] == ["--remove"]:
             remove(value)
             reply = dict(name=value)
+        elif sys.argv[1:] == ["--overview"]:
+            # Only strict mode needs a directory inventory on the home screen.
+            strict = f.strict()
+            reply = dict(strict=strict, projects=shown() if strict else [])
         elif sys.argv[1:] == ["--list"]:
             reply = dict(projects=shown())
         else:

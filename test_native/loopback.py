@@ -289,6 +289,8 @@ class Text:
             self.server.note(event="mode", windows=good)
             return self.version if body == self.code.PROTOCOL else b"N", nowhere
         place = (self.caret_x, 200, 0, 20)
+        if kind == b"C" and self.caret_x == 102:
+            self.server.note(event="jitter_probe")
         # Focus moved without a click. Focus and the early read preceded layout.
         # These are the line bounds measured in the offline editable fixture.
         if self.fresh is not None:
@@ -341,7 +343,8 @@ class Text:
         def put(**values):
             return lambda: [setattr(self, k, v() if callable(v) else v) for k, v in values.items()]
         moved = lambda: self.visit + 1
-        return {"empty_editor": put(fresh=-1, visit=moved), "late_click": put(after_click=True), "late_word": put(after_word=True),
+        return {"body_jitter": put(caret_x=102, visit=moved),
+                "empty_editor": put(fresh=-1, visit=moved), "late_click": put(after_click=True), "late_word": put(after_word=True),
                 "slow": put(delay=.45), "drop": put(drop=True), "hidden": put(status=b"S", visit=moved), "text": put(status=b"Y", visit=moved),
                 "move": put(visit=moved), "kick": put(kick=True), "unsure": put(unsure=True), "old": put(version=b"Y"), "new": put(version=b"2"),
                 "no_linux": put(linux_status=b"N"), "legacy_linux": put(linux_status=b"Y"), "linux_ok": put(linux_status=b"F")}

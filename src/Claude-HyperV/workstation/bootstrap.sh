@@ -26,7 +26,7 @@ mkdir -p /mnt/cvmws /opt/cvm
 mountpoint -q /mnt/cvmws || mount -o ro /dev/disk/by-label/CIDATA /mnt/cvmws
 cd /mnt/cvmws
 sh /mnt/cvmws/session-guard.sh
-install -m 0644 control.py work.py desktop_update.py first_packages.py first_look.py cvm-work.service cvm-apps.service /opt/cvm/
+install -m 0644 control.py work.py desktop_update.py first_packages.py first_look.py picker_portal.py portal_install.py cvm-work.service cvm-apps.service /opt/cvm/
 install -m 0755 install-apps.sh first-desktop.sh /opt/cvm/
 install -m 0644 cvm-work.service cvm-apps.service /etc/systemd/system/
 systemctl mask --now serial-getty@ttyS0.service

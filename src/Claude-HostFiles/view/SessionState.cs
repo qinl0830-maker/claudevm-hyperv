@@ -236,7 +236,7 @@ namespace ClaudeVM {
     case "too-many":return "没有粘贴，一次最多 10 个文件。更多文件请放进已授权的项目文件夹。";
     case "too-large":return "没有粘贴，内容合计超过 32 MB。大文件请放进已授权的项目文件夹，Claude 可以直接读取。";
     case "empty":return "没有粘贴，其中有空文件。";
-    case "folder":return "文件夹不能作为附件。请打开「项目与改动」，点「添加文件夹」，Claude 就能直接处理。";
+    case "folder":return "文件夹不能作为附件。标准模式下可直接告诉 Claude 文件路径。需要授权时，点「菜单 → 授权文件夹」。";
     case "file-type":return "没有粘贴，程序、脚本和密钥类文件不能作为附件。";
     case "maybe-keys":return "没有粘贴。从文件名看，里面可能记着账号或密码。确实要交给 Claude 的话，请改个文件名再添加。";
     case "file-place":return "没有粘贴，文件在网盘、U 盘或受保护的位置。请先复制到普通文件夹。";
